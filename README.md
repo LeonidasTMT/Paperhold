@@ -27,9 +27,6 @@ dependencies to install, no coupling to any server, account, or hosting page.
 - [Controls](#controls)
 - [How it gets into the headset](#how-it-gets-into-the-headset)
 - [Public demo](#public-demo)
-- [Strangers joining](#strangers-joining)
-- [Security model](#security-model)
-- [Deploying the demo](#deploying-the-demo)
 - [Lineage & license](#lineage--license)
 
 ---
