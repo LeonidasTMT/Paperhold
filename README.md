@@ -16,17 +16,22 @@ dependencies to install, no coupling to any server, account, or hosting page.
 
 ## Gameplay
 
-<video src="https://github.com/LeonidasTMT/Paperhold/releases/download/media-1/gameplay.mp4" width="640" controls></video>
+![Paperhold gameplay preview](vr-reader/video/gameplay.gif)
 
-[⬇ download gameplay.mp4 (7 MB)](https://github.com/LeonidasTMT/Paperhold/releases/download/media-1/gameplay.mp4) —
-for browsers where the embed above doesn't play.
+Full clip (48 s, 7 MB): [gameplay.mp4 on the media-1 release](https://github.com/LeonidasTMT/Paperhold/releases/download/media-1/gameplay.mp4)
+— the working copy lives in the repo at `vr-reader/video/gameplay.mp4`.
 
-The mp4 lives in the repo at `vr-reader/video/gameplay.mp4` *and* as a
-release asset (the `media-1` release above): GitHub strips repo-local
-`<video>` tags from READMEs, but uploaded attachment/release URLs survive,
-so that is the playable source. Replace the file for future updates:
-re-render nothing — upload a new asset under a new tag (`media-2`) and
-bump the URL here; old links keep working.
+Why a gif and not a playable mp4 in this spot: GitHub's README sanitizer
+strips `<video>` tags unless the src is a `github.com/user-attachments`
+URL, and those links can only be created by uploading through the web UI
+(verified empirically: release-asset and repo-local URLs both get stripped).
+For the true inline player: open any issue here, drag `gameplay.mp4` into
+the comment box, copy the `user-attachments` link it produces, and swap the
+gif line for `<video src="<that link>" width="640" controls></video>`.
+Until then the gif autoplays inline and the release link carries full
+quality. Updating the clip: overwrite `video/gameplay.mp4`, re-render the
+gif with the ffmpeg palette recipe (in git history), and upload a new
+release asset (`media-2`) so any old embeds keep working.
 
 ## Contents
 
