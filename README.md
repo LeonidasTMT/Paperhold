@@ -174,6 +174,13 @@ and carry the archive.org items' CC PDM marks.
 
 ## Strangers joining
 
+**No GitHub setup required.** The whole procedure is: clone, launch, scan
+the QR window that opens on the PC. No account, no Pages, no publishing —
+the bookmark page in step 2 is a convenience (a permanent redirect to your
+running session), never a requirement. The public demo on GitHub Pages is
+maintained by the repo owner alone; nothing about it is needed to run your
+own library.
+
 1. Clone this repo. Nothing to install (zero-dependency server).
 2. **Optional but recommended — your own bookmark page** (never a public
    directory: it is *your* repo and it only ever contains *your* session
