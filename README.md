@@ -16,19 +16,14 @@ dependencies to install, no coupling to any server, account, or hosting page.
 
 ## Gameplay
 
-🎥 **Placeholder clip** (loops inline below). Replace
-`vr-reader/video/gameplay.mp4` with your own recording and re-render the
-gif with ffmpeg to keep this slot live:
-
-![Paperhold gameplay placeholder](vr-reader/video/gameplay.gif)
-
-GitHub's markdown can't play an mp4 inline (it strips `<video>` tags), so
-the gif is the in-page player; full quality stays one click away:
-[gameplay.mp4](vr-reader/video/gameplay.mp4). The web demo can embed a real
-`<video>` player on its own page if you ever want playback without GitHub.
+<video src="vr-reader/video/gameplay.mp4" width="640" controls>
+  Your browser can't play the embedded video —
+  <a href="vr-reader/video/gameplay.mp4">download gameplay.mp4</a> instead.
+</video>
 
 ## Contents
 
+- [Setup](#setup)
 - [Quick start (PC)](#quick-start-pc)
 - [Opening it on the Quest](#opening-it-on-the-quest)
 - [Suggested manga folder structure](#suggested-manga-folder-structure)
@@ -41,6 +36,20 @@ the gif is the in-page player; full quality stays one click away:
 - [Lineage & license](#lineage--license)
 
 ---
+
+## Setup
+
+One prerequisite: **Node.js ≥ 18**. Then get the repo:
+
+```
+git clone https://github.com/LeonidasTMT/Paperhold.git
+cd Paperhold\vr-reader
+```
+
+Nothing else to install, no account, no GitHub Pages, no publishing. What
+follows is per-session work: [Quick start](#quick-start-pc). Strangers who
+want a permanent bookmark page (pure convenience) see
+[Strangers joining](#strangers-joining).
 
 ## Quick start (PC)
 
@@ -184,7 +193,7 @@ running session), never a requirement. The public demo on GitHub Pages is
 maintained by the repo owner alone; nothing about it is needed to run your
 own library.
 
-1. Clone this repo. Nothing to install (zero-dependency server).
+1. You already have the repo — see [Setup](#setup) above.
 2. **Optional but recommended — your own bookmark page** (never a public
    directory: it is *your* repo and it only ever contains *your* session
    link):
