@@ -16,14 +16,18 @@ dependencies to install, no coupling to any server, account, or hosting page.
 
 ## Gameplay
 
-[▶ Watch the gameplay clip (48 s, unlisted)](https://www.youtube.com/watch?v=YnjZwE-YSD8)
-— the working copy of the file lives in the repo at `vr-reader/video/gameplay.mp4`.
+![Paperhold gameplay — full 48 s](vr-reader/video/gameplay.gif)
 
-Why a link and not an inline player: GitHub's README sanitizer keeps
-`<video>` tags, but the policy served to logged-in visitors restricts
-`media-src` to hosts that cannot serve user uploads, so the player never
-loads for them; and `<iframe>` embeds (YouTube included) are stripped
-outright. The unlisted link is the only thing that plays for everyone.
+Full quality, no re-encode: [⬇ gameplay.mp4 on GitHub (7 MB)](https://github.com/user-attachments/assets/d89ccfc0-6a93-456a-a8ae-fa5faaffe41a)
+· [▶ unlisted YouTube (48 s)](https://www.youtube.com/watch?v=YnjZwE-YSD8).
+The gif above is the same clip, silent and lossy; the working copy lives
+in the repo at `vr-reader/video/gameplay.mp4`.
+
+Why no inline player: GitHub's README sanitizer strips `<video>` and
+`<iframe>`, and the policy served to logged-in visitors restricts
+`media-src` to hosts that cannot serve user uploads (verified with live
+`securitypolicyviolation` events) — so images and links are the only
+things that play on github.com.
 
 ## Contents
 
