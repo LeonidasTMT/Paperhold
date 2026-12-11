@@ -18,17 +18,6 @@ dependencies to install, no coupling to any server, account, or hosting page.
 
 ![Paperhold gameplay — full 48 s](vr-reader/video/gameplay.gif)
 
-Full quality, no re-encode: [⬇ gameplay.mp4 on GitHub (7 MB)](https://github.com/user-attachments/assets/d89ccfc0-6a93-456a-a8ae-fa5faaffe41a)
-· [▶ unlisted YouTube (48 s)](https://www.youtube.com/watch?v=YnjZwE-YSD8).
-The gif above is the same clip, silent and lossy; the working copy lives
-in the repo at `vr-reader/video/gameplay.mp4`.
-
-Why no inline player: GitHub's README sanitizer strips `<video>` and
-`<iframe>`, and the policy served to logged-in visitors restricts
-`media-src` to hosts that cannot serve user uploads (verified with live
-`securitypolicyviolation` events) — so images and links are the only
-things that play on github.com.
-
 ## Contents
 
 - [Setup](#setup)
@@ -54,11 +43,6 @@ git clone https://github.com/LeonidasTMT/Paperhold.git
 cd Paperhold\vr-reader
 ```
 
-Nothing else to install, no account, no GitHub Pages, no publishing. What
-follows is per-session work: [Quick start](#quick-start-pc). Strangers who
-want a permanent bookmark page (pure convenience) see
-[Strangers joining](#strangers-joining).
-
 ## Quick start (PC)
 
 Prerequisite: **Node.js ≥ 18**. Nothing else.
@@ -66,14 +50,12 @@ Prerequisite: **Node.js ≥ 18**. Nothing else.
 1. Open **cmd** — press `Win + R`, type `cmd`, press Enter.
 2. Change into the reader folder:
    ```
-   cd /d "C:\path\to\Paperhold\vr-reader"
+   cd "C:\path\to\Paperhold\vr-reader"
    ```
 3. Launch a session pointed at your library:
    ```
    launch-quest.bat "C:\path\to\your\manga"
    ```
-   (No argument → demo mode with a mock library. An `http(s)://host`
-   argument → live mode, proxying your own Suwayomi server.)
 4. **What happens next:** three things open — a server window (the
    zero-dependency Node server on port 8090), a cloudflared tunnel window,
    and a **QR image window on your desktop** showing the session URL. The
@@ -95,10 +77,8 @@ Prerequisite: **Node.js ≥ 18**. Nothing else.
    library wall and pull the trigger to open a book.
 5. When done, close the server and tunnel windows on the PC.
 
-No QR handy? Alternatives, in order of effort: type the printed
-`trycloudflare.com` URL in the Quest browser; `adb reverse tcp:8090
-tcp:8090` then open `http://localhost:8090/` on the Quest; or the
-bookmarked launcher page from [Strangers joining](#strangers-joining).
+No QR handy? Type the printed
+`trycloudflare.com` URL in the Quest browser.
 
 ## Suggested manga folder structure
 
@@ -139,30 +119,6 @@ Quest controllers, either hand:
 | Grip + stick ←/→ | open angle ∠ |
 | A / B | next / prev page |
 
-Desktop: drag to rotate the book, wheel or +/− buttons to resize, arrow
-keys and +/− for pages.
-
-## How it gets into the headset
-
-WebXR requires a **secure context**: `https://…` or `http://localhost`.
-The launcher handles this for you, in this order:
-
-1. **adb localhost — nothing to configure.** If `adb` is on your PC (Quest
-   developer mode + USB/Wi-Fi debugging, one-time), the launcher runs
-   `adb reverse` automatically and you simply open
-   `http://localhost:8090/` **on the Quest**.
-2. **Https tunnel — on by default.** The launcher spins up a temporary
-   [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-   tunnel and prints a `https://….trycloudflare.com` URL. Pass `notunnel`
-   to skip it.
-3. **Bookmarked launcher page — optional convenience.** See
-   [Strangers joining](#strangers-joining).
-
-Your own https reverse proxy (caddy/nginx/Traefik) still works if you
-prefer it — the server is plain http on your LAN. The app never talks to
-anything but *this* server (same origin); credentials for a live-mode
-Suwayomi instance stay between your headset and your own server.
-
 ## Public demo
 
 This repo hosts a zero-install demo: the reader plus public-domain comics,
@@ -191,58 +147,6 @@ and carry the archive.org items' CC PDM marks.
   (needs Pillow with JPEG2000: a fresh `python -m venv` + `pip install
   pillow` provides it; resizes pages to 900 px JPEGs and rewrites the
   manifest).
-
-## Strangers joining
-
-**No GitHub setup required.** The whole procedure is: clone, launch, scan
-the QR window that opens on the PC. No account, no Pages, no publishing —
-the bookmark page in step 2 is a convenience (a permanent redirect to your
-running session), never a requirement. The public demo on GitHub Pages is
-maintained by the repo owner alone; nothing about it is needed to run your
-own library.
-
-1. You already have the repo — see [Setup](#setup) above.
-2. **Optional but recommended — your own bookmark page** (never a public
-   directory: it is *your* repo and it only ever contains *your* session
-   link):
-   ```
-   powershell -ExecutionPolicy Bypass -File vr-reader\tools\create-link-repo.ps1 -Repo yourname/vr-session
-   ```
-   It creates the repo (via the GitHub API, using the credentials your
-   `git` already works with), seeds the launcher page, enables Pages and
-   writes `vr-reader/config.json` for you, then prints the URL to
-   bookmark. (No stored git credentials? Create an empty repo named
-   `vr-session` on github.com first, then re-run.)
-3. Bookmark the printed `https://yourname.github.io/vr-session/` on your
-   Quest — once, forever.
-4. Every session: `launch-quest.bat "C:\path\to\your\manga"`, then scan
-   the QR window on the PC (or open your bookmark), and type the PIN.
-
-**This page is per-user, on purpose.** The bookmark reads *your* repo's
-`latest.json`, so it can only ever redirect to *your* session. Sharing
-somebody's bookmarked page would send visitors to that person's PC.
-
-## Security model
-
-- The session key never appears in URLs, logs, or published pages. It is
-  shown once on your PC and stored in a file that the static server
-  **refuses to serve** (denylist: `session-*`, `tunnel*`, `qr-*`, `tools/`).
-- Every `/api/*` request must present the key (`X-Session-Key` header).
-  Wrong keys are rate-limited: >15 failures/minute per IP → 60 s lockout.
-- In **demo mode** (no target) the gate is open by design — there is
-  nothing to protect; pass a target to lock it.
-- Static serving is path-traversal safe and `Cache-Control: no-store` so
-  the headset always runs current code.
-
-## Deploying the demo
-
-- Rebuild/publish: `node vr-reader/tools/build-demo-branch.mjs`
-  (force-pushes the `gh-pages` branch; the demo is a build artifact, not a
-  second codebase). If Pages 404s or serves stale content, push any commit
-  to `gh-pages` to re-trigger the build.
-- QR codes: `node vr-reader/tools/make-qr.mjs <url> <out.png> [--open]` —
-  zero dependencies (vendored MIT qrcode-generator + hand-rolled PNG
-  writer); `launch-quest.bat` calls it for every session link.
 
 ## Lineage & license
 
