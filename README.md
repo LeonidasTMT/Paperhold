@@ -16,10 +16,17 @@ dependencies to install, no coupling to any server, account, or hosting page.
 
 ## Gameplay
 
-<video src="vr-reader/video/gameplay.mp4" width="640" controls>
-  Your browser can't play the embedded video —
-  <a href="vr-reader/video/gameplay.mp4">download gameplay.mp4</a> instead.
-</video>
+<video src="https://github.com/LeonidasTMT/Paperhold/releases/download/media-1/gameplay.mp4" width="640" controls></video>
+
+[⬇ download gameplay.mp4 (7 MB)](https://github.com/LeonidasTMT/Paperhold/releases/download/media-1/gameplay.mp4) —
+for browsers where the embed above doesn't play.
+
+The mp4 lives in the repo at `vr-reader/video/gameplay.mp4` *and* as a
+release asset (the `media-1` release above): GitHub strips repo-local
+`<video>` tags from READMEs, but uploaded attachment/release URLs survive,
+so that is the playable source. Replace the file for future updates:
+re-render nothing — upload a new asset under a new tag (`media-2`) and
+bump the URL here; old links keep working.
 
 ## Contents
 
