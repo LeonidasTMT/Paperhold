@@ -36,12 +36,22 @@ if (-not (Test-Path (Join-Path $clone ".git"))) {
     Write-Host "clone failed - create the repo on github.com first (see README), then retry." -ForegroundColor Red
     exit 1
   }
-  # seed the launcher page on first publish
-  $page = Join-Path $clone "index.html"
-  if (-not (Test-Path $page)) {
-    Copy-Item (Join-Path $PSScriptRoot "launcher-page\index.html") $page
-    git -C $clone add index.html
-    git -C $clone -c user.name="vr-reader" -c user.email="vr-reader@local" commit -m "add vr-reader launcher page" | Out-Null
+  # seed the launcher page on first publish - at the repo root and, when a
+  # subfolder is configured, there too (the bookmark points at the subfolder)
+  $seed = @($clone)
+  if ($SubPath) { $seed += (Join-Path $clone ($SubPath -replace '/', '\')) }
+  foreach ($dir in $seed) {
+    $page = Join-Path $dir "index.html"
+    if (-not (Test-Path $page)) {
+      New-Item -ItemType Directory -Force $dir | Out-Null
+      Copy-Item (Join-Path $PSScriptRoot "launcher-page\index.html") $page
+      $rel = "index.html"
+      if ($dir -ne $clone) {
+        $rel = (($dir.Substring($clone.Length).TrimStart('\', '/') -replace '\\', '/')) + "/index.html"
+      }
+      git -C $clone add $rel
+      git -C $clone -c user.name="vr-reader" -c user.email="vr-reader@local" commit -m "add vr-reader launcher page" | Out-Null
+    }
   }
 }
 
