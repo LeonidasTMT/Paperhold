@@ -1,5 +1,8 @@
 # Paperhold
 
+> **Your comics. Your headset. Your rules.**
+> Because your library shouldn't need a subscription.
+
 Hold manga as a **physical 3D book** in VR/AR — turn pages by hand on Meta
 Quest (any WebXR browser), grab leaves mid-turn, resize and place the book
 with the controllers — or read the same library in 2D on desktop. Built for
