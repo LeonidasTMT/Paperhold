@@ -270,6 +270,7 @@ http
       res.writeHead(200, {
         "Content-Type": MIME[extname(file)] || "application/octet-stream",
         "Cache-Control": "no-store", // always serve fresh app code to the headset
+        "X-Vr-Reader-Server": "1", // lets main.js tell "static host" from "my server"
       });
       res.end(data);
     } catch {

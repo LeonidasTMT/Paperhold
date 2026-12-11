@@ -848,12 +848,18 @@ async function ensureUnlocked() {
 
 // Public demo build (GitHub Pages): when a static manifest sits next to
 // this page - or ?demo=static is present - content comes from it: no
-// server, no PIN, works from any https host.
+// server, no PIN, works from any https host. quest-server.mjs marks every
+// response it sends, so a manifest sitting in the served folder (it ships
+// in the repo) can never hijack folder/live mode into demo-land.
+const SERVER_MARKED = await fetch("./", { cache: "no-store", method: "HEAD" })
+  .then((r) => r.headers.get("x-vr-reader-server") === "1")
+  .catch(() => false);
 const STATIC_MODE =
   /[?&]demo=static/.test(location.search) ||
-  (await fetch("./demo/manifest.json", { cache: "no-store" })
-    .then((r) => r.ok)
-    .catch(() => false));
+  (!SERVER_MARKED &&
+    (await fetch("./demo/manifest.json", { cache: "no-store" })
+      .then((r) => r.ok)
+      .catch(() => false)));
 
 function makeClient() {
   if (STATIC_MODE) return new StaticClient();
