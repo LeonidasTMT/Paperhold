@@ -16,17 +16,14 @@ dependencies to install, no coupling to any server, account, or hosting page.
 
 ## Gameplay
 
-<video src="https://github.com/user-attachments/assets/d89ccfc0-6a93-456a-a8ae-fa5faaffe41a" width="640" controls></video>
+[▶ Watch the gameplay clip (48 s, unlisted)](https://www.youtube.com/watch?v=YnjZwE-YSD8)
+— the working copy of the file lives in the repo at `vr-reader/video/gameplay.mp4`.
 
-[⬇ download gameplay.mp4 (7 MB, full 48 s)](https://github.com/user-attachments/assets/d89ccfc0-6a93-456a-a8ae-fa5faaffe41a)
-for readers where the embed above doesn't play. The working copy lives in
-the repo at `vr-reader/video/gameplay.mp4`.
-
-The embed uses a `user-attachments` URL because GitHub's README sanitizer
-strips `<video>` tags with any other src (repo-local or release-asset).
-To refresh the clip: overwrite `video/gameplay.mp4`, upload it to any
-issue comment here to mint a new attachment URL (issue #1 shows how), and
-swap the src above.
+Why a link and not an inline player: GitHub's README sanitizer keeps
+`<video>` tags, but the policy served to logged-in visitors restricts
+`media-src` to hosts that cannot serve user uploads, so the player never
+loads for them; and `<iframe>` embeds (YouTube included) are stripped
+outright. The unlisted link is the only thing that plays for everyone.
 
 ## Contents
 
