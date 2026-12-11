@@ -1,0 +1,19 @@
+nul
+# runtime artifacts - never commit
+tunnel*.log
+server.log
+vr-server-out.log
+qr-url.txt
+qr.png
+.link-repo/
+tools/cloudflared.exe
+session-key.txt
+session-password.txt
+nul
+server-err.log
+.playwright-cli/
+_demo-*.png
+_env*.png
+_pub.png
+_era.png
+qr-session.png

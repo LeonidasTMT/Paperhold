@@ -1,0 +1,1121 @@
+// Paperhold — browse your library in 2D, then read a chapter as a
+// physical manga volume you hold in AR/VR (Quest browser, or desktop fallback).
+//
+// Controls:
+//   AR (Quest passthrough): grip button = hold/release the book in that hand,
+//     trigger = next page, thumbstick Y = resize, DOM overlay buttons.
+//   VR: same controller mapping; book floats in front of you if not held.
+//   Desktop: drag to rotate, mouse wheel / +− buttons to resize,
+//     arrow keys / buttons to turn pages.
+
+import * as THREE from "three";
+import { SuwayomiClient } from "./api.js";
+import { StaticClient } from "./static-api.js?v=49";
+import { MangaBook } from "./book.js";
+import { buildEnvironment, updateEnvironmentVisibility, tickEnvironment } from "./environment.js?v=50";
+
+// Crash guard: any exception shows on the 2D overlay instead of silently
+// freezing the session.
+let lastVrErr = "";
+window.addEventListener("error", (e) => {
+  lastVrErr = e.message || e.type;
+  const el = document.getElementById("error");
+  if (el) {
+    el.textContent = `VR error: ${lastVrErr}`;
+    el.classList.add("visible");
+  }
+});
+
+// ---------- DOM ----------
+const $ = (id) => document.getElementById(id);
+const browserEl = $("browser");
+const viewerBar = $("viewer-bar");
+const xrOverlay = $("xr-overlay");
+const statusEl = $("status");
+
+// ---------- three.js scene ----------
+const canvas = $("app-canvas");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+// Quest foveates (blurs the periphery) by default — render everything sharp
+renderer.xr.setFoveation?.(0);
+// Supersample the XR framebuffer: more pixels per page means the GPU picks
+// higher-res mip levels, so pages stay sharper at distance without aliasing.
+// The scene is a few flat quads, so the extra fill rate is cheap.
+renderer.xr.setFramebufferScaleFactor(1.5);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101014);
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 50);
+camera.position.set(0, 0, 0.6);
+scene.add(camera);
+
+let stickMax = 0.1; // observed max stick deflection — thresholds adapt to it
+let tiltSaveTimer = 0;
+let sizeSaveTimer = 0;
+let triggerHold = 0; // seconds the trigger has been held down
+let scrubbing = false; // trigger-hold is holding the page edge
+let scrubP = 0; // smoothed progress of the held leaf (0..1)
+let scrubTarget = 0; // where the hand is driving the held leaf
+let wasTrig = false;
+const HOLD_TO_GRAB = 0.25; // hold longer than this = grab the page edge
+
+/** Page progress (0..1) implied by the grabbing hand's position around the
+ *  spine: the grabbed edge tracks the controller like a point on a circle
+ *  centred on the spine — swing the hand from the right side, over the top,
+ *  to the left and the leaf follows, exactly like real paper pinned at your
+ *  thumb. Returns null when no trigger is held. */
+function leafAngle(frame, session, book) {
+  if (!frame || !book) return null;
+  const ref = renderer.xr.getReferenceSpace();
+  if (!ref) return null;
+  for (const src of session.inputSources) {
+    if (!isDown(src.gamepad?.buttons?.[0])) continue;
+    const pose = frame.getPose(src.gripSpace || src.targetRaySpace, ref);
+    if (!pose) continue;
+    const t = pose.transform.position;
+    const v = new THREE.Vector3(t.x, t.y, t.z);
+    book.group.updateWorldMatrix(true, false);
+    book.group.worldToLocal(v);
+    const phi = book.openTilt;
+    // angle of the hand in the book's XZ plane around the spine;
+    // the leaf's sweep runs from +phi to PI-phi through the top (+Z)
+    let alpha = Math.atan2(v.z, v.x);
+    if (alpha < 0) alpha = 0;
+    if (alpha > Math.PI) alpha = Math.PI;
+    return THREE.MathUtils.clamp((alpha - phi) / (Math.PI - 2 * phi), 0, 1);
+  }
+  return null;
+}
+
+// Locomotion moves the WORLD (room + shelves) under your head; the book
+// stays anchored in world space so you can walk around it / away from it.
+const worldRoot = new THREE.Group();
+scene.add(worldRoot);
+try {
+  const w = JSON.parse(localStorage.getItem("vr-world") || "null");
+  if (w) {
+    if (Array.isArray(w)) worldRoot.position.fromArray(w);
+    else {
+      worldRoot.position.fromArray(w.p || [0, 0, 0]);
+      worldRoot.rotation.y = w.ry || 0;
+    }
+  }
+} catch {}
+
+// Cozy reading room (shared with the controller test page); hidden in AR.
+const env = buildEnvironment(scene);
+worldRoot.add(env); // reparent the room under worldRoot
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------- app state ----------
+let client = null;
+let book = null;
+let heldBy = null; // controller object currently holding the book, or null
+const savedWorld = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
+
+// Book placement when not held: fixed in front of the viewer's head.
+const holder = new THREE.Group(); // follows head in XR when not held
+scene.add(holder);
+
+function placeBookInFront() {
+  if (!book || heldBy) return;
+  const xrOn = renderer.xr.isPresenting;
+  const wPos = new THREE.Vector3();
+  const wQuat = new THREE.Quaternion();
+  const X = new THREE.Vector3(1, 0, 0);
+  if (xrOn) {
+    const cam = renderer.xr.getCamera();
+    const pos = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    cam.getWorldPosition(pos);
+    cam.getWorldDirection(dir);
+    wPos.copy(pos).addScaledVector(dir, 0.45).add(new THREE.Vector3(0, -0.08, 0));
+    wQuat.copy(cam.quaternion);
+    // tilt top toward the reader, like holding a book at chest height
+    wQuat.multiply(new THREE.Quaternion().setFromAxisAngle(X, -0.5));
+  } else {
+    wPos.set(0, 0, 0);
+    wQuat.setFromAxisAngle(X, -0.25);
+  }
+  // the book lives in worldRoot (room space): convert world → room-local
+  worldRoot.updateWorldMatrix(true, false);
+  book.group.position.copy(worldRoot.worldToLocal(wPos));
+  const rq = worldRoot.getWorldQuaternion(new THREE.Quaternion()).invert();
+  book.group.quaternion.copy(rq).multiply(wQuat);
+}
+
+// ---------- controllers ----------
+const controllers = [];
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  // simple ray + tip so the controller is visible without model loading
+  const rayGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, 0, -1),
+  ]);
+  const ray = new THREE.Line(rayGeo, new THREE.LineBasicMaterial({ color: 0x4a9eda }));
+  ray.scale.z = 0.15;
+  const tip = new THREE.Mesh(
+    new THREE.SphereGeometry(0.008, 12, 8),
+    new THREE.MeshBasicMaterial({ color: 0x4a9eda }),
+  );
+  c.userData.ray = ray;
+  c.add(ray, tip);
+
+  c.addEventListener("connected", (e) => {
+    c.userData.hand = e.data.handedness;
+  });
+  // Trigger is SELECT-only (opens covers on the shelf wall); pages are A/B.
+  c.addEventListener("selectstart", () => {
+    if (shelfGroup.visible) hoveredCover?.userData.item?.activate?.();
+  });
+  c.addEventListener("squeezestart", () => {
+    if (!book) return;
+    if (heldBy === c) return;
+    // grip: grab the book into this hand
+    worldRoot.attach(book.group); // keep world transform momentarily
+    c.add(book.group);
+    book.group.position.set(0, -0.06, -0.18);
+    book.group.rotation.set(-0.9, 0, 0); // rest on the palm, angled toward the face
+    heldBy = c;
+  });
+  c.addEventListener("squeezeend", () => {
+    if (heldBy !== c) return;
+    worldRoot.attach(book.group); // drop back into room space; stays where you left it
+    heldBy = null;
+    savePlacement();
+  });
+
+  scene.add(c);
+  controllers.push(c);
+}
+
+// ---- XR controller buttons ----
+// Quest controllers do NOT follow the standard gamepad index layout, so the
+// mapping is learned on padtest.html (saved in localStorage "vr-btnmap") and
+// only defaults are guessed here. Edge-detected so holds don't spam.
+// Verified on Quest (probe, 2026-06): Meta's gamepad layout is NOT standard —
+//   face buttons: [4]=A/X, [5]=B/Y   stick click: [3]   trigger: [0]   grip: [1]
+// Both controllers report the same indices, so left X=next, left Y=prev too.
+const BTN_DEFAULT = { next: 4, prev: 5, catalog: 3 };
+let btnMap = { ...BTN_DEFAULT };
+try {
+  const saved = JSON.parse(localStorage.getItem("vr-btnmap") || "null");
+  if (saved && Number.isInteger(saved.next) && Number.isInteger(saved.prev) && Number.isInteger(saved.catalog)) {
+    btnMap = saved;
+  }
+} catch {}
+
+const wasPressed = new Map();
+const isDown = (b) => Boolean(b && (b.pressed || (b.value ?? 0) > 0.5));
+
+function updateXRInput() {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (!gp?.buttons?.length) continue;
+    gp.buttons.forEach((b, i) => {
+      const key = `${src.handedness}:${i}`;
+      const down = isDown(b);
+      const before = wasPressed.get(key) || false;
+      if (down && !before) {
+        if (shelfGroup.visible) {
+          if (i === btnMap.next) shelfNext();
+          else if (i === btnMap.prev) shelfPrev();
+          else if (i === btnMap.catalog) enterLibraryWall(0);
+        } else {
+          // A (btnMap.next) tap = next page; trigger tap/hold in the poll loop
+          if (i === btnMap.next) book?.next();
+          else if (i === btnMap.prev) book?.prev();
+          else if (i === btnMap.catalog) goCatalog();
+        }
+      }
+      wasPressed.set(key, down);
+    });
+  }
+}
+
+// Thumbsticks: ←/→ = snap turn (30° per push); ↑/↓ = teleport jump
+// forward/back 2.5 m (floor-raycast); click = library;
+// grip + stick = resize the book.
+let turnArmed = true;
+
+function rotateWorldAroundHead(theta) {
+  const UP = new THREE.Vector3(0, 1, 0);
+  const head = _headPos();
+  const pivot = new THREE.Vector3(head.x, 0, head.z);
+  const off = worldRoot.position.clone().sub(pivot);
+  off.applyAxisAngle(UP, theta);
+  worldRoot.position.copy(pivot).add(off);
+  worldRoot.rotation.y += theta;
+}
+
+function snapTurn(theta) {
+  rotateWorldAroundHead(theta);
+  saveWorld();
+  savePlacement();
+}
+
+function pollThumbsticks(dt, frame) {
+  const session = renderer.xr.getSession();
+  if (!session || !renderer.xr.isPresenting) return;
+  try {
+    pollThumbsticksInner(session, dt, frame);
+  } catch (err) {
+    console.error("pollThumbsticks:", err);
+  }
+}
+
+function pollThumbsticksInner(session, dt, frame) {
+  let gripping = false;
+  let rx = 0;
+  let ry = 0;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (!gp) continue;
+    if (isDown(gp.buttons?.[1])) gripping = true; // grip (verified index 1)
+    // Verified on Quest via padtest: the thumbstick is axes[2] (left/right,
+    // left negative → right positive) and axes[3] (up/down, up negative →
+    // down positive). axes[0]/[1] are some other input — do NOT read them.
+    const x = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0] ?? 0;
+    const y = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1] ?? 0;
+    if (Math.abs(x) > Math.abs(rx)) rx = x;
+    if (Math.abs(y) > Math.abs(ry)) ry = y;
+  }
+  stickMax = Math.max(stickMax, Math.abs(rx), Math.abs(ry));
+
+  // Trigger: tap = next page; HOLD = grab the page edge, then move your
+  // HAND up/down to sweep the leaf back and forth like real paper.
+  // Release lets it fall to whichever side it is leaning toward.
+  let trig = false;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (gp && isDown(gp.buttons?.[0])) trig = true;
+  }
+  if (trig && book && book.group.visible) {
+    triggerHold += dt;
+    if (!scrubbing && triggerHold > HOLD_TO_GRAB) {
+      // start at the hand's current angle, not at 0: grabbing mid-sweep
+      // never snaps the page, and a left-side grab picks up the previous
+      // page so the sweep can run backwards too
+      const a0 = leafAngle(frame, session, book);
+      scrubbing = book.beginScrub(a0);
+      scrubTarget = a0 == null ? 0 : a0;
+      scrubP = scrubTarget;
+    }
+    if (scrubbing) {
+      // the grabbed edge follows the hand around the spine circle
+      const a = leafAngle(frame, session, book);
+      if (a != null) scrubTarget = a;
+      scrubP += (scrubTarget - scrubP) * Math.min(1, dt * 12);
+      book.setScrub(scrubP);
+    }
+    wasTrig = true;
+    return; // the held page owns the stick: no turns/teleports/resizes
+  }
+  const prevTrig = wasTrig;
+  wasTrig = trig;
+  if (scrubbing) {
+    // release: the leaf falls to whichever side it is leaning toward
+    book?.endScrub(scrubP);
+    scrubbing = false;
+    triggerHold = 0;
+  } else if (prevTrig && triggerHold > 0 && triggerHold <= HOLD_TO_GRAB) {
+    book?.next(); // quick tap: one page
+  }
+  if (!trig) {
+    triggerHold = 0;
+  }
+
+  if (gripping) {
+    turnArmed = true; // no turns/teleports while resizing
+    if (book && Math.abs(ry) > Math.max(0.1, stickMax * 0.35)) {
+      book.setScaleFactor(1 - ry * 0.03);
+      sizeSaveTimer -= dt;
+      if (sizeSaveTimer <= 0) {
+        sizeSaveTimer = 0.5; // throttled, same cadence as the tilt save
+        savePlacement();
+      }
+    }
+    // grip + stick ←/→ = open angle, adjusted while watching the book
+    if (book && Math.abs(rx) > 0.25) {
+      book.setOpenTilt(book.openTilt + rx * 0.9 * dt);
+      tiltSaveTimer -= dt;
+      if (tiltSaveTimer <= 0) {
+        tiltSaveTimer = 0.5;
+        savePlacement();
+      }
+    }
+    return;
+  }
+  // dominant axis, edge-triggered with center re-arm
+  const th = Math.max(0.15, stickMax * 0.45);
+  if (Math.abs(rx) >= Math.abs(ry)) {
+    if (Math.abs(rx) > th) {
+      if (turnArmed) {
+        turnArmed = false;
+        snapTurn(rx > 0 ? Math.PI / 6 : -Math.PI / 6); // 30° per push
+      }
+    } else if (Math.abs(rx) < th * 0.45) {
+      turnArmed = true;
+    }
+  } else if (Math.abs(ry) < th * 0.45) {
+    turnArmed = true;
+  }
+}
+
+// ---------- VR shelf wall: browse the library inside VR ----------
+// Covers render as titled cards on a floating wall; point a controller at
+// one and pull the trigger to open it. B pages back, stick-click = home.
+const shelfGroup = new THREE.Group();
+shelfGroup.visible = false;
+worldRoot.add(shelfGroup); // lives IN the room, so it is always within the scene
+
+// The shelf is a FIXED place in the room (north wall), not something that
+// spawns in your face — you walk/teleport to it, like a real library.
+const SHELF_ANCHOR = new THREE.Vector3(0, 1.5, -6.4);
+shelfGroup.position.copy(SHELF_ANCHOR);
+shelfGroup.lookAt(0, 1.5, 0);
+
+// Glowing "LIBRARY" beacon above the shelf so you can always find it.
+{
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, 512, 128);
+  ctx.fillStyle = "#ffd479";
+  ctx.font = "bold 64px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("LIBRARY", 256, 84);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const beacon = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.4, 0.35),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide }),
+  );
+  beacon.position.set(0, 2.6, -6.4);
+  beacon.lookAt(0, 2.6, 0);
+  worldRoot.add(beacon); // part of the room
+}
+
+const SHELF_COLS = 4;
+const SHELF_ROWS = 3;
+const CARD_W = 0.21;
+const CARD_H = 0.3;
+const GAP_X = 0.26;
+const GAP_Y = 0.36;
+const raycaster = new THREE.Raycaster();
+const _m4 = new THREE.Matrix4();
+
+let libraryManga = [];
+let wallItems = [];
+let wallCovers = [];
+let wallLevel = null; // "library" | "chapters"
+let wallPage = 0;
+let hoveredCover = null;
+
+const HINT_READ =
+  "stick ←→ turn · click library · grip+stick ↑↓ size ←→ ∠ · A/B or trigger tap page · hold trigger + move hand = sweep page";
+
+function setHint(text) {
+  $("xr-hint").textContent = text;
+}
+
+// Swap in the real cover art (first page of the CBZ) once it loads; the
+// title card stays visible until then so the wall never looks empty.
+function tryCoverImage(mesh, item) {
+  if (!client || !item.mangaId) return;
+  client
+    .pageUrl(item.mangaId, item.coverOrder ?? 0, 0)
+    .then((url) =>
+      new THREE.TextureLoader().load(url, (tex) => {
+        if (!mesh.parent) {
+          tex.dispose(); // wall was rebuilt while loading
+          return;
+        }
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 8;
+        mesh.material.map?.dispose?.();
+        mesh.material.map = tex;
+        mesh.material.needsUpdate = true;
+      }),
+    )
+    .catch(() => {});
+}
+
+function coverTexture(item) {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 360;
+  const ctx = c.getContext("2d");
+  let h = 0;
+  for (const ch of String(item.title ?? "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  ctx.fillStyle = `hsl(${h % 360}, 30%, 24%)`;
+  ctx.fillRect(0, 0, 256, 360);
+  ctx.strokeStyle = "rgba(255,255,255,.25)";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 250, 354);
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.font = "bold 26px sans-serif";
+  const words = String(item.title ?? "").split(/\s+/);
+  let line = "";
+  let y = 130;
+  for (const w of words) {
+    if (ctx.measureText(`${line} ${w}`).width > 216 && line) {
+      ctx.fillText(line, 128, y);
+      y += 32;
+      line = w;
+    } else {
+      line = line ? `${line} ${w}` : w;
+    }
+  }
+  ctx.fillText(line, 128, y);
+  ctx.font = "17px sans-serif";
+  ctx.fillStyle = "rgba(255,255,255,.6)";
+  ctx.fillText(String(item.author ?? "").slice(0, 26), 128, 332);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function buildWall(items, level) {
+  for (const m of wallCovers) {
+    m.material.map?.dispose();
+    m.material.dispose();
+    m.geometry.dispose();
+  }
+  shelfGroup.clear();
+  wallCovers = [];
+  wallItems = items;
+  wallLevel = level;
+  hoveredCover = null;
+  wallIndicator = null; // cleared above; rebuilt at the end
+  const perPage = SHELF_COLS * SHELF_ROWS;
+  const pages = Math.max(1, Math.ceil(items.length / perPage));
+  wallPage = ((wallPage % pages) + pages) % pages;
+  items.slice(wallPage * perPage, (wallPage + 1) * perPage).forEach((item, i) => {
+    const col = i % SHELF_COLS;
+    const row = Math.floor(i / SHELF_COLS);
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(CARD_W, CARD_H),
+      new THREE.MeshBasicMaterial({ map: coverTexture(item), side: THREE.DoubleSide }),
+    );
+    mesh.position.set(
+      (col - (SHELF_COLS - 1) / 2) * GAP_X,
+      ((SHELF_ROWS - 1) / 2 - row) * GAP_Y,
+      0,
+    );
+    mesh.userData.item = item;
+    shelfGroup.add(mesh);
+    wallCovers.push(mesh);
+    tryCoverImage(mesh, item);
+  });
+  updateWallIndicator(items.length);
+}
+
+// Floating "2 / 4 · A/B = more" counter above the wall so paging is obvious.
+let wallIndicator = null;
+function updateWallIndicator(total) {
+  if (!wallIndicator) {
+    wallIndicator = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.0, 0.18),
+      new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide }),
+    );
+    wallIndicator.position.set(0, ((SHELF_ROWS - 1) / 2) * GAP_Y + 0.34, 0.01);
+    shelfGroup.add(wallIndicator);
+  }
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 92;
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, 512, 92);
+  ctx.fillStyle = "#ffd479";
+  ctx.font = "bold 42px sans-serif";
+  ctx.textAlign = "center";
+  const pages = Math.max(1, Math.ceil(total / (SHELF_COLS * SHELF_ROWS)));
+  ctx.fillText(`${wallPage + 1} / ${pages}  ·  A/B = more`, 256, 60);
+  wallIndicator.material.map?.dispose();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  wallIndicator.material.map = tex;
+  wallIndicator.material.needsUpdate = true;
+}
+
+// Teleport helpers: shift the world so your head lands somewhere specific.
+// The book is NOT part of worldRoot, so it stays anchored in the room.
+function _headPos() {
+  const head = new THREE.Vector3();
+  renderer.xr.getCamera().getWorldPosition(head);
+  return head;
+}
+
+// Teleports slide the ROOM under your fixed head so a room-fixed spot
+// (shelf front, your book, the rug) ends up right where you stand.
+function _shiftWorldSo(spotWorld) {
+  const head = _headPos();
+  worldRoot.position.x += head.x - spotWorld.x;
+  worldRoot.position.z += head.z - spotWorld.z;
+  saveWorld();
+  savePlacement();
+}
+
+function teleportToShelf() {
+  // 1) slide the room so the spot 1.7 m in front of the shelf is under you
+  worldRoot.updateWorldMatrix(true, false);
+  const shelfWorld = worldRoot.localToWorld(SHELF_ANCHOR.clone());
+  const UP = new THREE.Vector3(0, 1, 0);
+  const front = new THREE.Vector3(0, 0, 1).applyAxisAngle(UP, worldRoot.rotation.y);
+  _shiftWorldSo(shelfWorld.addScaledVector(front, 1.7));
+  // 2) rotate the room so the shelf lands in FRONT of wherever you are
+  //    already looking (we can't turn your head, so we turn the world)
+  const head = _headPos();
+  const facing = new THREE.Vector3();
+  renderer.xr.getCamera().getWorldDirection(facing);
+  facing.y = 0;
+  if (facing.lengthSq() < 1e-6) facing.set(0, 0, -1);
+  facing.normalize();
+  worldRoot.updateWorldMatrix(true, false);
+  const toShelf = worldRoot.localToWorld(SHELF_ANCHOR.clone()).sub(head);
+  toShelf.y = 0;
+  if (toShelf.lengthSq() > 1e-6) {
+    toShelf.normalize();
+    const theta = Math.atan2(
+      toShelf.z * facing.x - toShelf.x * facing.z,
+      toShelf.x * facing.x + toShelf.z * facing.z,
+    );
+    rotateWorldAroundHead(theta);
+  }
+  saveWorld();
+  savePlacement();
+}
+
+function teleportToBook() {
+  worldRoot.updateWorldMatrix(true, false);
+  if (!book) {
+    _shiftWorldSo(worldRoot.localToWorld(new THREE.Vector3(0, 0, 0))); // the rug
+    return;
+  }
+  // stand back in front of the book, facing it
+  const bookWorld = worldRoot.localToWorld(book.group.position.clone());
+  const facing = new THREE.Vector3(
+    0,
+    0,
+    1,
+  ).applyQuaternion(book.group.getWorldQuaternion(new THREE.Quaternion()));
+  facing.y = 0;
+  if (facing.lengthSq() < 1e-6) facing.set(0, 0, 1);
+  facing.normalize();
+  _shiftWorldSo(bookWorld.addScaledVector(facing, 0.55));
+}
+
+function enterLibraryWall(page = 0) {
+  wallPage = page;
+  teleportToShelf(); // take you to the library, it doesn't come to you
+  buildWall(
+    libraryManga.map((m) => ({
+      title: m.title,
+      author: m.author,
+      mangaId: m.id,
+      coverOrder: 0,
+      activate: () => enterChapterWall(m),
+    })),
+    "library",
+  );
+  shelfGroup.visible = true;
+  if (book) book.group.visible = false;
+  setHint("Point + trigger = open · A/B = page · stick-click = this wall");
+}
+
+async function enterChapterWall(m) {
+  wallPage = 0;
+  try {
+    const data = await client.chapters(m.id);
+    const chapters = data.chapters.nodes.slice().reverse(); // newest first
+    buildWall(
+      chapters.map((ch) => ({
+        title: ch.name || `Ch. ${ch.chapterNumber}`,
+        author: m.title,
+        mangaId: m.id,
+        coverOrder: ch.sourceOrder ?? 0,
+        activate: () => openChapter(m, ch),
+      })),
+      "chapters",
+    );
+    shelfGroup.visible = true;
+    setHint("Point + trigger = read · B = back · stick-click = library");
+  } catch (err) {
+    console.warn("chapter wall failed", err);
+  }
+}
+
+function shelfNext() {
+  wallPage++;
+  buildWall(wallItems, wallLevel);
+}
+
+function shelfPrev() {
+  if (wallPage > 0) {
+    wallPage--;
+    buildWall(wallItems, wallLevel);
+  } else if (wallLevel === "chapters") {
+    enterLibraryWall(0);
+  }
+  // B on page 1 of the library does NOTHING (no accidental book-opening)
+}
+
+function updateShelfHover() {
+  try {
+    updateShelfHoverInner();
+  } catch (err) {
+    console.error("updateShelfHover:", err);
+  }
+}
+
+function updateShelfHoverInner() {
+  if (!shelfGroup.visible) {
+    for (const c of controllers) if (c.userData.ray) c.userData.ray.scale.z = 0.15;
+    return;
+  }
+  let hit = null;
+  for (const c of controllers) {
+    _m4.identity().extractRotation(c.matrixWorld);
+    raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_m4);
+    const hits = raycaster.intersectObjects(wallCovers, false);
+    if (hits.length) {
+      hit = hits[0].object;
+      if (c.userData.ray) c.userData.ray.scale.z = Math.min(hits[0].distance, 4);
+      break;
+    }
+    if (c.userData.ray) c.userData.ray.scale.z = 2.5;
+  }
+  hoveredCover = hit; // trigger-tap opens whatever the ray lands on
+}
+
+// ---------- persistent placement ----------
+const PLACE_KEY = "vr-place";
+
+function saveWorld() {
+  try {
+    localStorage.setItem(
+      "vr-world",
+      JSON.stringify({ p: worldRoot.position.toArray(), ry: worldRoot.rotation.y }),
+    );
+  } catch {}
+}
+
+function savePlacement() {
+  saveWorld();
+  if (!book || heldBy) return;
+  try {
+    localStorage.setItem(
+      PLACE_KEY,
+      JSON.stringify({
+        p: book.group.position.toArray(),
+        q: book.group.quaternion.toArray(),
+        s: book.scale,
+        tilt: book.openTilt,
+      }),
+    );
+  } catch {}
+}
+
+function restorePlacement() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(PLACE_KEY) || "null");
+  } catch {}
+  if (!saved || !book || heldBy) return false;
+  book.group.position.fromArray(saved.p);
+  book.group.quaternion.fromArray(saved.q);
+  book.setScaleFactor(saved.s || 1);
+  book.setOpenTilt(saved.tilt || 0.32); // natural shallow V, never flat
+  return true;
+}
+
+// Deferred placement: the XR camera pose is only valid a few frames into the
+// session, so anchor on frame ~10 instead of at sessionstart.
+let placeBookPending = false;
+let settleFrames = 0;
+
+// ---------- XR sessions ----------
+async function startAR() {
+  if (!navigator.xr) return alert("WebXR not available in this browser");
+  try {
+    const session = await navigator.xr.requestSession("immersive-ar", {
+      optionalFeatures: ["dom-overlay", "local-floor", "hand-tracking"],
+      domOverlay: { root: xrOverlay },
+    }).catch(async () => {
+      console.warn("dom-overlay refused, retrying plain AR session");
+      return navigator.xr.requestSession("immersive-ar", {
+        optionalFeatures: ["local-floor", "hand-tracking"],
+      });
+    });
+    scene.background = null;
+    session.addEventListener("end", onXREnd);
+    await renderer.xr.setSession(session);
+  } catch (err) {
+    alert("Could not start AR: " + err.message);
+  }
+}
+
+function goCatalog() {
+  if (renderer.xr.isPresenting) {
+    enterLibraryWall(0); // in-headset: swap to the shelf wall, stay in VR
+    return;
+  }
+  viewerBar.classList.add("hidden");
+  xrOverlay.classList.add("hidden");
+  browserEl.classList.remove("hidden");
+  renderer.xr.getSession()?.end();
+}
+
+async function startVR() {
+  if (!navigator.xr) return alert("WebXR not available in this browser");
+  try {
+    const session = await navigator.xr.requestSession("immersive-vr", {
+      // dom-overlay REQUESTED (not optional): if the browser refuses it the
+      // promise rejects and we retry without it, so the retry path is reliable
+      optionalFeatures: ["local-floor"],
+      domOverlay: { root: xrOverlay },
+    }).catch(async () => {
+      console.warn("dom-overlay refused, retrying plain VR session");
+      return navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] });
+    });
+    session.addEventListener("end", onXREnd);
+    await renderer.xr.setSession(session);
+  } catch (err) {
+    alert("Could not start VR: " + err.message);
+  }
+}
+
+function onXREnd() {
+  savePlacement();
+  updateEnvironmentVisibility(env, renderer);
+  scene.background = new THREE.Color(0x101014);
+  xrOverlay.classList.add("hidden");
+  // the book stays exactly where it was — no re-placement on exit
+}
+
+renderer.xr.addEventListener("sessionstart", () => {
+  renderer.xr.setFoveation?.(0); // keep the whole book sharp (no foveation)
+  updateEnvironmentVisibility(env, renderer); // hide the room in AR passthrough
+  // show the DOM overlay controls in BOTH AR and VR sessions
+  xrOverlay.classList.remove("hidden");
+  settleFrames = 0;
+  if (book) {
+    if (!restorePlacement()) placeBookPending = true; // anchor once, then stay
+  } else {
+    enterLibraryWall(0); // browse the library inside VR
+  }
+});
+
+// ---------- 2D browsing UI ----------
+function setStatus(msg, isError = false) {
+  statusEl.textContent = msg;
+  statusEl.style.color = isError ? "#fc8181" : "#f6ad55";
+}
+
+// ---------- session-key gate ----------
+// The server validates X-Session-Key on every API request. If a stored key
+// works, proceed silently; if the server answers 401, show the gate.
+async function ensureUnlocked() {
+  client = makeClient();
+  try {
+    await client.library(1); // cheap probe
+    return true;
+  } catch (err) {
+    if (/401/.test(err.message)) {
+      showGate();
+      return false;
+    }
+    return true; // server unreachable etc. — let connect() report it
+  }
+}
+
+// Public demo build (GitHub Pages): when a static manifest sits next to
+// this page - or ?demo=static is present - content comes from it: no
+// server, no PIN, works from any https host.
+const STATIC_MODE =
+  /[?&]demo=static/.test(location.search) ||
+  (await fetch("./demo/manifest.json", { cache: "no-store" })
+    .then((r) => r.ok)
+    .catch(() => false));
+
+function makeClient() {
+  if (STATIC_MODE) return new StaticClient();
+  const url = $("server-url").value.trim();
+  return new SuwayomiClient(url, $("server-user").value.trim(), $("server-pass").value);
+}
+
+function showGate() {
+  localStorage.removeItem("vr-key"); // stale PIN from a previous session
+  $("gate").classList.remove("hidden");
+  $("gate-key").value = "";
+  $("gate-key").focus();
+  $("gate-btn").onclick = async () => {
+    const key = $("gate-key").value.trim();
+    if (!key) return;
+    localStorage.setItem("vr-key", key);
+    client = makeClient();
+    try {
+      await client.library(1);
+      $("gate").classList.add("hidden");
+      connect();
+    } catch (err) {
+      localStorage.removeItem("vr-key");
+      $("gate-err").textContent =
+        /401/.test(err.message)
+          ? "Wrong PIN — check the PC screen"
+          : /429/.test(err.message)
+            ? "Too many attempts — wait a minute"
+            : err.message;
+      $("gate-key").value = "";
+      $("gate-key").focus();
+    }
+  };
+  $("gate-key").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("gate-btn").click();
+  });
+}
+
+async function connect() {
+  // blank URL = same origin: this page's own host proxies /api/* (quest-server.mjs)
+  client = makeClient();
+  setStatus("Connecting…");
+  try {
+    const manga = await client.library(200);
+    localStorage.setItem(
+      "paperhold",
+      JSON.stringify({ url: $("server-url").value.trim(), user: $("server-user").value.trim(), pass: $("server-pass").value }),
+    );
+    libraryManga = manga;
+    setStatus(`${manga.length} manga in library`);
+    renderLibrary(manga);
+  } catch (err) {
+    setStatus("Connection failed: " + err.message, true);
+  }
+}
+
+function renderLibrary(manga) {
+  const list = $("library-list");
+  list.innerHTML = "";
+  for (const m of manga) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<div>${escapeHtml(m.title)}</div>
+      <div class="sub">${escapeHtml(m.author || "unknown author")}</div>`;
+    card.onclick = () => openManga(m);
+    list.appendChild(card);
+  }
+  $("library-section").classList.remove("hidden");
+  $("chapters-section").classList.add("hidden");
+}
+
+async function openManga(m) {
+  setStatus("Loading chapters…");
+  try {
+    const data = await client.chapters(m.id);
+    $("chapters-title").textContent = data.title;
+    const list = $("chapter-list");
+    list.innerHTML = "";
+    const chapters = data.chapters.nodes.slice().reverse(); // newest first
+    for (const ch of chapters) {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `<div>${escapeHtml(ch.name || `Ch. ${ch.chapterNumber}`)}</div>
+        <div class="sub">${ch.pageCount} pages${ch.read ? " · read" : ""}</div>`;
+      card.onclick = () => openChapter(m, ch);
+      list.appendChild(card);
+    }
+    $("library-section").classList.add("hidden");
+    $("chapters-section").classList.remove("hidden");
+    setStatus("");
+  } catch (err) {
+    setStatus("Failed to load chapters: " + err.message, true);
+  }
+}
+
+function openChapter(manga, chapter) {
+  book?.dispose();
+  if (heldBy) {
+    heldBy.remove(book?.group);
+    heldBy = null;
+  }
+
+  book = new MangaBook({
+    pageCount: chapter.pageCount,
+    title: manga.title,
+    loadPage: (i) => client.pageUrl(manga.id, chapter.sourceOrder, i, { updateProgress: false }),
+  });
+  book.onChange = updatePageLabel;
+  worldRoot.add(book.group); // the book is part of the room
+  window.__book = book; // dev/debug handle
+  shelfGroup.visible = false;
+  if (!restorePlacement()) placeBookPending = true; // same spot as last time
+  if (renderer.xr.isPresenting) teleportToBook(); // walk back to your reading spot
+  setHint(HINT_READ);
+
+  browserEl.classList.add("hidden");
+  viewerBar.classList.remove("hidden");
+  updatePageLabel();
+}
+
+function exitViewer() {
+  savePlacement();
+  viewerBar.classList.add("hidden");
+  browserEl.classList.remove("hidden");
+  const session = renderer.xr.getSession();
+  session?.end();
+}
+
+function updatePageLabel() {
+  $("page-label").textContent = book ? book.pageLabel : "– / –";
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => `&${{ "&": "amp", "<": "lt", ">": "gt", '"': "quot", "'": "#39" }[c]};`);
+}
+
+// wire buttons
+$("connect-btn").onclick = connect;
+$("back-to-library").onclick = () => {
+  $("library-section").classList.remove("hidden");
+  $("chapters-section").classList.add("hidden");
+};
+$("exit-btn").onclick = exitViewer;
+$("catalog-btn").onclick = goCatalog;
+$("ar-btn").onclick = startAR;
+$("vr-btn").onclick = startVR;
+$("prev-btn").onclick = () => book?.prev();
+$("next-btn").onclick = () => book?.next();
+// every size change persists, so the book opens at the size you left it
+function bumpScale(f) {
+  book?.setScaleFactor(f);
+  savePlacement();
+}
+$("grow-btn").onclick = () => bumpScale(1.15);
+$("shrink-btn").onclick = () => bumpScale(1 / 1.15);
+$("xr-next").onclick = () => book?.next();
+$("xr-prev").onclick = () => book?.prev();
+$("xr-grow").onclick = () => bumpScale(1.15);
+$("xr-shrink").onclick = () => bumpScale(1 / 1.15);
+$("xr-exit").onclick = exitViewer;
+$("xr-tilt-up").onclick = () => book?.setOpenTilt(book.openTilt + 0.08);
+$("xr-tilt-dn").onclick = () => book?.setOpenTilt(book.openTilt - 0.08);
+$("xr-place").onclick = () => {
+  placeBookInFront();
+  savePlacement();
+};
+
+// desktop: drag to rotate the book, wheel to resize
+let dragging = false;
+let lastX = 0;
+canvas.addEventListener("pointerdown", (e) => {
+  dragging = true;
+  lastX = e.clientX;
+});
+window.addEventListener("pointerup", () => (dragging = false));
+window.addEventListener("pointermove", (e) => {
+  if (!dragging || !book || renderer.xr.isPresenting) return;
+  book.group.rotation.y += (e.clientX - lastX) * 0.01;
+  lastX = e.clientX;
+});
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    if (!book || renderer.xr.isPresenting) return;
+    bumpScale(e.deltaY < 0 ? 1.08 : 1 / 1.08);
+  },
+  { passive: true },
+);
+window.addEventListener("keydown", (e) => {
+  if (!book) return;
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") book.next();
+  if (e.key === "ArrowLeft" || e.key === "ArrowUp") book.prev();
+  if (e.key === "+" || e.key === "=") book.setScaleFactor(1.1);
+  if (e.key === "-") book.setScaleFactor(1 / 1.1);
+});
+
+// restore last server settings
+try {
+  // one-time key migration from the Suwayomi-branded builds
+  if (localStorage.getItem("paperhold") === null && localStorage.getItem("suwayomi-vr") !== null) {
+    localStorage.setItem("paperhold", localStorage.getItem("suwayomi-vr"));
+    localStorage.removeItem("suwayomi-vr");
+  }
+  const saved = JSON.parse(localStorage.getItem("paperhold") || "null");
+  if (saved) {
+    $("server-url").value = saved.url || "";
+    $("server-user").value = saved.user || "";
+    $("server-pass").value = saved.pass || "";
+  }
+} catch {}
+
+// ---------- render loop ----------
+let prevTime = 0;
+renderer.setAnimationLoop((time, frame) => {
+  try {
+    animateFrame(time, frame);
+  } catch (err) {
+    console.error(err);
+    lastVrErr = err && err.message ? err.message : String(err);
+    const el = document.getElementById("error");
+    if (el) {
+      el.textContent = "VR error: " + lastVrErr;
+      el.classList.add("visible");
+    }
+  }
+});
+
+function animateFrame(time, frame) {
+  const dt = prevTime ? (time - prevTime) / 1000 : 0.016;
+  prevTime = time;
+  book?.update(dt);
+  updateXRInput();
+  pollThumbsticks(dt, frame);
+  updateShelfHover();
+  tickEnvironment(env, time / 1000);
+  if (renderer.xr.isPresenting && ++settleFrames > 8) {
+    if (placeBookPending) {
+      placeBookInFront();
+      placeBookPending = false;
+    }
+  }
+  // NOTE: no per-frame placeBookInFront() — the book must stay where you
+  // left it (it was only re-anchored on session start / chapter open).
+  renderer.render(scene, camera);
+}
+
+if (STATIC_MODE) {
+  // the server fields mean nothing without a server
+  for (const id of ["server-url", "server-user", "server-pass"]) {
+    const el = $(id);
+    if (el) el.style.display = "none";
+  }
+  setStatus("Public demo — static content, no server needed");
+}
+
+// gate check on load; if already unlocked, go straight to the library
+ensureUnlocked().then((ok) => {
+  if (ok) connect();
+});
+
+// AR overlay taps shouldn't also fire XR "select" (page turn)
+xrOverlay.addEventListener("beforexrselect", (e) => e.preventDefault());
+
+// dev/test handle
+window.__dev = { enterLibraryWall, enterChapterWall, shelfGroup, worldRoot, get book() { return book; } };

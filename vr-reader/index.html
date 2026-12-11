@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paperhold</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #101014; color: #eee; font-family: system-ui, sans-serif; overflow: hidden; }
+  #app-canvas { position: fixed; inset: 0; }
+
+  /* ---------- 2D browsing UI ---------- */
+  #browser {
+    position: fixed; inset: 0; z-index: 10; overflow-y: auto;
+    background: #101014; padding: 24px; box-sizing: border-box;
+  }
+  #browser h1 { font-size: 20px; margin: 0 0 16px; }
+  #browser h1 small { color: #888; font-weight: normal; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  input {
+    background: #1c1c24; border: 1px solid #333; color: #eee;
+    padding: 8px 10px; border-radius: 6px; font-size: 14px; flex: 1; min-width: 140px;
+  }
+  button {
+    background: #2b6cb0; border: 0; color: #fff; padding: 8px 14px;
+    border-radius: 6px; font-size: 14px; cursor: pointer;
+  }
+  button:hover { background: #3182ce; }
+  button.secondary { background: #2d2d3a; }
+  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .card {
+    background: #1c1c24; border: 1px solid #2a2a35; border-radius: 8px;
+    padding: 10px 12px; cursor: pointer; font-size: 14px;
+  }
+  .card:hover { border-color: #3182ce; }
+  .card .sub { color: #999; font-size: 12px; margin-top: 4px; }
+  .chapters { max-height: 55vh; overflow-y: auto; }
+  .status { color: #f6ad55; font-size: 13px; min-height: 18px; margin: 8px 0; }
+  .hidden { display: none !important; }
+
+  /* ---------- Viewer controls ---------- */
+  #viewer-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+    display: flex; gap: 8px; justify-content: center; align-items: center;
+    padding: 10px; background: rgba(10,10,14,.75); backdrop-filter: blur(6px);
+  }
+  #viewer-bar .spacer { flex: 1; }
+  #page-label { font-size: 13px; color: #ccc; min-width: 90px; text-align: center; }
+
+  /* ---------- In-XR DOM overlay (Quest AR passthrough) ---------- */
+  #xr-overlay {
+    position: fixed; inset: 0; z-index: 30; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: flex-end; padding: 16px;
+    box-sizing: border-box;
+  }
+  #xr-overlay .controls {
+    display: flex; gap: 10px; justify-content: center; pointer-events: auto; flex-wrap: wrap;
+  }
+  #xr-overlay button { font-size: 18px; padding: 12px 18px; opacity: .92; }
+  #xr-hint { text-align: center; color: #ddd; font-size: 13px; margin-bottom: 8px;
+    text-shadow: 0 1px 3px #000; pointer-events: none; }
+
+  /* ---------- session-key gate ---------- */
+  #gate { position: fixed; inset: 0; z-index: 100; background: #101014;
+    display: flex; flex-direction: column; gap: 14px; align-items: center;
+    justify-content: center; padding: 24px; box-sizing: border-box; }
+  #gate h1 { font-size: 18px; margin: 0; }
+  #gate input { text-align: center; letter-spacing: 2px; }
+  #gate .err { color: #fc8181; font-size: 13px; min-height: 16px; }
+  #error {
+    display: none;
+    position: fixed;
+    left: 12px;
+    top: 12px;
+    z-index: 60;
+    background: #5a1a1a;
+    color: #ffb4b4;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font: 14px system-ui, sans-serif;
+    max-width: 80vw;
+  }
+  #error.visible {
+    display: block;
+  }
+</style>
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.js" } }
+</script>
+</head>
+<body>
+  <canvas id="app-canvas"></canvas>
+
+  <!-- 2D browser / connection UI -->
+  <div id="browser">
+    <h1>Paperhold <small>— hold manga in AR / VR</small></h1>
+
+    <div class="row">
+      <input id="server-url" placeholder="Server URL (leave blank if this page proxies it)" />
+      <input id="server-user" placeholder="username (if Basic auth)" style="max-width:160px" />
+      <input id="server-pass" type="password" placeholder="password" style="max-width:160px" />
+      <button id="connect-btn">Connect</button>
+    </div>
+    <div class="status" id="status"></div>
+    <p style="font-size:13px"><a href="./padtest.html" style="color:#4a9eda">Controller button test / mapping</a> — run it once if A/B/stick-click don't match in the reader</p>
+
+    <div id="library-section" class="hidden">
+      <h2 style="font-size:15px">Library</h2>
+      <div class="list" id="library-list"></div>
+    </div>
+
+    <div id="chapters-section" class="hidden">
+      <div class="row">
+        <button class="secondary" id="back-to-library">← Library</button>
+        <h2 style="font-size:15px;margin:8px 0" id="chapters-title"></h2>
+      </div>
+      <div class="list chapters" id="chapter-list"></div>
+    </div>
+  </div>
+
+  <!-- Desktop / non-XR viewer controls -->
+  <div id="viewer-bar" class="hidden">
+    <button id="prev-btn">◀ Prev</button>
+    <span id="page-label">– / –</span>
+    <button id="next-btn">Next ▶</button>
+    <span class="spacer"></span>
+    <button class="secondary" id="shrink-btn">−</button>
+    <button class="secondary" id="grow-btn">+</button>
+    <button id="exit-btn">Exit</button>
+    <button id="catalog-btn">Catalog</button>
+    <button id="ar-btn">Enter AR</button>
+    <button id="vr-btn">Enter VR</button>
+  </div>
+
+  <!-- DOM overlay shown inside AR sessions on Quest -->
+  <div id="xr-overlay" class="hidden">
+    <div id="xr-hint">stick ←→ turn · ↑ jump · click library · grip+stick ↑↓ size ←→ ∠ · tap trigger page · hold trigger + stick ↑↓ scrub page</div>
+    <div class="controls">
+      <button id="xr-prev">◀</button>
+      <button id="xr-next">▶</button>
+      <button id="xr-shrink">−</button>
+      <button id="xr-grow">+</button>
+      <button id="xr-tilt-dn" title="close the book a little">∠−</button>
+      <button id="xr-tilt-up" title="open the book wider">∠+</button>
+      <button id="xr-place" title="re-place the book here">⟲</button>
+      <button id="xr-exit">Exit</button>
+    </div>
+  </div>
+
+  <div id="error"></div>
+  <div id="gate" class="hidden">
+    <h1>Enter session PIN</h1>
+    <p style="color:#999;font-size:13px;margin:0">The 6-digit PIN is shown on your PC screen<br>and changes every session.</p>
+    <input id="gate-key" placeholder="••••••" inputmode="numeric" autocomplete="off" autofocus
+           style="font-size:28px;letter-spacing:10px;text-align:center;max-width:220px">
+    <button id="gate-btn">Unlock</button>
+    <div class="err" id="gate-err"></div>
+  </div>
+
+  <script type="module" src="./js/main.js?v=52"></script>
+</body>
+</html>
