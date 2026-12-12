@@ -751,10 +751,11 @@ function teleportToBook() {
   _shiftWorldSo(bookWorld.addScaledVector(facing, 0.55));
 }
 
-function enterLibraryWall(page = 0) {
-  wallPage = page;
-  wallBackFn = null; // top level: nowhere back to
-  teleportToShelf(); // take you to the library, it doesn't come to you
+// ONE item factory for every surface: the VR wall and the landing grid both
+// render these, so folder cards, covers and drill-down can never drift apart
+// again. kind:"folder" cards carry the first work's id as mangaId so they
+// wear its cover everywhere.
+function libraryShelfItems() {
   const groups = new Map();
   for (const m of libraryManga) {
     const f = m.folder ?? "";
@@ -763,45 +764,43 @@ function enterLibraryWall(page = 0) {
   }
   const names = [...groups.keys()].sort((a, b) => a.localeCompare(b));
   const grouped = names.length > 1 || names[0] !== "";
+  const work = (m, back) => ({
+    kind: "work",
+    folder: m.folder ?? "",
+    title: m.title,
+    author: m.author,
+    mangaId: m.id,
+    coverOrder: 0,
+    m,
+    activate: () => enterChapterWall(m, back),
+  });
+  const toLibrary = () => enterLibraryWall(0);
   if (grouped) {
-    // subfolder structure respected: one shelf entry per folder (trigger
-    // descends into the works inside), loose root files stay as direct cards
     const folderItems = names
       .filter((f) => f !== "")
       .map((f) => ({
+        kind: "folder",
+        folder: f,
         title: f,
         author: `${groups.get(f).length} work${groups.get(f).length === 1 ? "" : "s"}`,
         mangaId: groups.get(f)[0].id, // folder card wears the first comic's cover
         coverOrder: 0,
         activate: () => enterFolderWall(f),
       }));
-    const looseItems = (groups.get("") ?? []).map((m) => ({
-      title: m.title,
-      author: m.author,
-      mangaId: m.id,
-      coverOrder: 0,
-      activate: () => enterChapterWall(m, () => enterLibraryWall(0)),
-    }));
-    buildWall(folderItems.concat(looseItems), "library");
-  } else {
-    buildWall(
-      libraryManga.map((m) => ({
-        title: m.title,
-        author: m.author,
-        mangaId: m.id,
-        coverOrder: 0,
-        activate: () => enterChapterWall(m, () => enterLibraryWall(0)),
-      })),
-      "library",
-    );
+    const looseItems = (groups.get("") ?? []).map((m) => work(m, toLibrary));
+    return folderItems.concat(looseItems);
   }
+  return libraryManga.map((m) => work(m, toLibrary));
+}
+
+function enterLibraryWall(page = 0) {
+  wallPage = page;
+  wallBackFn = null; // top level: nowhere back to
+  teleportToShelf(); // take you to the library, it doesn't come to you
+  buildWall(libraryShelfItems(), "library");
   shelfGroup.visible = true;
   if (book) book.group.visible = false;
-  setHint(
-    grouped
-      ? "Point + trigger = open folder · A/B = page · stick-click = this wall"
-      : "Point + trigger = open · A/B = page · stick-click = this wall",
-  );
+  setHint("Point + trigger = open · A/B = page · stick-click = this wall");
 }
 
 // One shelf per subfolder: the works inside, titled by file, open as usual.
@@ -809,15 +808,7 @@ function enterFolderWall(folder) {
   wallPage = 0;
   wallBackFn = () => enterLibraryWall(0);
   buildWall(
-    libraryManga
-      .filter((m) => (m.folder ?? "") === folder)
-      .map((m) => ({
-        title: m.title,
-        author: m.author,
-        mangaId: m.id,
-        coverOrder: 0,
-        activate: () => enterChapterWall(m, () => enterFolderWall(folder)),
-      })),
+    libraryShelfItems().filter((it) => it.kind === "work" && it.folder === folder),
     "folder",
   );
   shelfGroup.visible = true;
@@ -1106,31 +1097,66 @@ async function connect() {
   }
 }
 
+let landingFolder = null; // drill-down state of the landing grid
+
 function renderLibrary(manga) {
+  libraryManga = manga;
+  landingFolder = null;
+  renderLanding();
+}
+
+// Landing grid = the VR shelf's items with covers, same factory, same order:
+// folder cards first (first comic's cover), then loose works. Clicking a
+// folder card drills in; clicking a work opens its chapters.
+function renderLanding() {
   const list = $("library-list");
   list.innerHTML = "";
-  // mirror the VR shelf: subfolders become headed groups, loose files last
-  const anyFolder = manga.some((m) => (m.folder ?? "") !== "");
-  const rows = anyFolder
-    ? manga
-        .slice()
-        .sort((a, b) => (a.folder ?? "").localeCompare(b.folder ?? "") || a.title.localeCompare(b.title))
-    : manga;
-  let cur = null;
-  for (const m of rows) {
-    const f = m.folder ?? "";
-    if (anyFolder && f !== cur) {
-      cur = f;
-      const h = document.createElement("div");
-      h.className = "folder-head";
-      h.textContent = f || "(loose files)";
-      list.appendChild(h);
-    }
+  list.classList.add("shelf");
+  const all = libraryShelfItems();
+  const items = landingFolder
+    ? all.filter((it) => it.kind === "work" && it.folder === landingFolder)
+    : all;
+  if (landingFolder !== null) {
+    const head = document.createElement("div");
+    head.className = "folder-head back";
+    head.textContent = `← ${landingFolder}`;
+    head.onclick = () => {
+      landingFolder = null;
+      renderLanding();
+    };
+    list.appendChild(head);
+  }
+  for (const it of items) {
     const card = document.createElement("div");
-    card.className = "card";
-    card.innerHTML = `<div>${escapeHtml(m.title)}</div>
-      <div class="sub">${escapeHtml(m.author || "unknown author")}</div>`;
-    card.onclick = () => openManga(m);
+    card.className = "card shelf-card";
+    const img = document.createElement("img");
+    img.className = "shelf-thumb";
+    img.alt = "";
+    card.appendChild(img);
+    const t = document.createElement("div");
+    t.className = "card-title";
+    t.textContent = it.title;
+    card.appendChild(t);
+    const s = document.createElement("div");
+    s.className = "sub";
+    s.textContent = it.author || "";
+    card.appendChild(s);
+    card.onclick = () => {
+      if (it.kind === "folder") {
+        landingFolder = it.folder;
+        renderLanding();
+      } else if (it.m) {
+        openManga(it.m);
+      }
+    };
+    if (it.mangaId) {
+      client
+        .pageUrl(it.mangaId, it.coverOrder ?? 0, 0)
+        .then((u) => {
+          img.src = u;
+        })
+        .catch(() => {});
+    }
     list.appendChild(card);
   }
   $("library-section").classList.remove("hidden");

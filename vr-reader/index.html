@@ -38,6 +38,17 @@
     margin: 14px 0 6px; font-weight: 700; color: #ffd479;
     border-bottom: 1px solid rgba(255,255,255,.15); padding-bottom: 4px;
   }
+  .folder-head.back { cursor: pointer; display: inline-block; }
+  #library-list.shelf {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+    gap: 10px;
+  }
+  .shelf-card { padding: 6px; }
+  .shelf-thumb {
+    width: 100%; aspect-ratio: 2 / 3; object-fit: cover; display: block;
+    border-radius: 6px; background: #20202a; min-height: 150px;
+  }
+  .card-title { font-size: 12px; margin-top: 6px; line-height: 1.25; }
   .chapters { max-height: 55vh; overflow-y: auto; }
   .status { color: #f6ad55; font-size: 13px; min-height: 18px; margin: 8px 0; }
   .hidden { display: none !important; }
