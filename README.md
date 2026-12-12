@@ -134,6 +134,12 @@ served entirely from GitHub Pages — no server, no PIN, no account. The QR
 at the top of this README encodes it; regenerate any QR with
 `node vr-reader/tools/make-qr.mjs <url> <out.png>`.
 
+The `gh-pages` branch Pages serves is a derived artifact, not a second
+source: the **publish demo branch** workflow rebuilds it from `main` on
+every push that touches the reader, so the demo can never drift behind the
+live code. `node vr-reader/tools/build-demo-branch.mjs` still works as a
+manual one-off deploy.
+
 Library content (scans-only, no self-made filler):
 
 - **Mickey Mouse — 1930 book** (the Steamboat Willie era) — faithful scan,

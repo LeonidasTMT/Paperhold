@@ -41,10 +41,12 @@ try {
     'git -c user.name="vr-reader" -c user.email="vr-reader@local" commit --quiet -m "public demo: reader + public-domain comic"',
     { cwd: work },
   );
-  // the temp clone's origin is this LOCAL repo; push to the real remote
-  const remote = execSync("git remote get-url origin", { cwd: repo })
-    .toString()
-    .trim();
+  // the temp clone's origin is this LOCAL repo; push to the real remote.
+  // CI passes DEMO_REMOTE (token-authenticated) since the checkout's
+  // extraheader auth doesn't follow the temp clone.
+  const remote =
+    process.env.DEMO_REMOTE ||
+    execSync("git remote get-url origin", { cwd: repo }).toString().trim();
   execSync(`git push --quiet --force "${remote}" HEAD:${BRANCH}`, { cwd: work, stdio: "inherit" });
   console.log(`pushed ${BRANCH} - Pages will serve it at https://<user>.github.io/<repo>/`);
 } finally {

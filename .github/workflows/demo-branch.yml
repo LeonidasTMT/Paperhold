@@ -1,0 +1,27 @@
+name: publish demo branch
+
+# The gh-pages branch is a derived artifact, not a second source: every push
+# to main that touches the reader rebuilds it, so the public demo can never
+# drift behind the live code again.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vr-reader/**"
+      - ".github/workflows/demo-branch.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: rebuild gh-pages from main
+        env:
+          DEMO_REMOTE: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/LeonidasTMT/Paperhold.git
+        run: node vr-reader/tools/build-demo-branch.mjs
