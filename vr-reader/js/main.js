@@ -424,8 +424,7 @@ let wallCovers = [];
 let wallLevel = null; // "library" | "chapters"
 let wallPage = 0;
 let hoveredCover = null;
-let hoverLabel = null;
-let hoverLabelFor = null;
+let wallBackFn = null; // shelfPrev/back-button target for the current wall
 
 const HINT_READ =
   "stick ←→ turn · click library · grip+stick ↑↓ size ←→ ∠ · A/B or trigger tap page · hold trigger + move hand = sweep page";
@@ -504,8 +503,8 @@ function buildWall(items, level) {
   wallItems = items;
   wallLevel = level;
   hoveredCover = null;
-  hoverLabelFor = null;
-  if (hoverLabel) hoverLabel.visible = false;
+  hoverPanelFor = null;
+  if (hoverPanel) hoverPanel.visible = false;
   wallIndicator = null; // cleared above; rebuilt at the end
   const perPage = SHELF_COLS * SHELF_ROWS;
   const pages = Math.max(1, Math.ceil(items.length / perPage));
@@ -527,39 +526,85 @@ function buildWall(items, level) {
     wallCovers.push(mesh);
     tryCoverImage(mesh, item);
   });
+  // top-left BACK button on nested walls (folder / chapter), point+trigger
+  if (wallBackFn) {
+    const back = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.34, 0.2),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    );
+    const bc = document.createElement("canvas");
+    bc.width = 340;
+    bc.height = 200;
+    const bx = bc.getContext("2d");
+    bx.fillStyle = "rgba(10,10,14,.85)";
+    bx.fillRect(0, 0, 340, 200);
+    bx.strokeStyle = "#ffd479";
+    bx.lineWidth = 6;
+    bx.strokeRect(3, 3, 334, 194);
+    bx.fillStyle = "#ffd479";
+    bx.font = "bold 64px sans-serif";
+    bx.textAlign = "center";
+    bx.fillText("‹ BACK", 170, 122);
+    const btex = new THREE.CanvasTexture(bc);
+    btex.colorSpace = THREE.SRGBColorSpace;
+    back.material.map = btex;
+    back.position.set(
+      -((SHELF_COLS - 1) / 2) * GAP_X - CARD_W / 2 - 0.2,
+      ((SHELF_ROWS - 1) / 2) * GAP_Y + 0.05,
+      0.02,
+    );
+    back.userData.isBack = true;
+    back.userData.item = { activate: () => wallBackFn && wallBackFn() };
+    shelfGroup.add(back);
+    wallCovers.push(back);
+  }
   updateWallIndicator(items.length);
 }
 
-// Pointed-at title: a label floats over whichever cover the ray lands on,
-// because once real cover art loads the card itself shows no title.
+// Hover preview: a large panel to the RIGHT of the wall - first-page
+// thumbnail above, title + author plate below - because card textures show
+// no text once real cover art loads. Folder cards preview the first comic
+// inside them (they carry its id as mangaId).
+let hoverPanel = null;
+let hoverPanelFor = null;
+let hoverPanelReq = 0;
 function updateHoverLabel(mesh) {
-  if (mesh === hoverLabelFor) return;
-  hoverLabelFor = mesh;
-  if (!hoverLabel) {
-    hoverLabel = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.7, 0.42),
+  if (mesh === hoverPanelFor) return;
+  hoverPanelFor = mesh;
+  const req = ++hoverPanelReq;
+  if (!hoverPanel) {
+    hoverPanel = new THREE.Group();
+    hoverPanel.userData.thumb = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.42, 0.56),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, color: "#20202a" }),
+    );
+    hoverPanel.userData.thumb.position.y = 0.3;
+    hoverPanel.userData.plate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.46, 0.34),
       new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide }),
     );
+    hoverPanel.userData.plate.position.y = -0.14;
+    hoverPanel.add(hoverPanel.userData.thumb, hoverPanel.userData.plate);
   }
-  if (!mesh) {
-    hoverLabel.visible = false;
+  if (!mesh || mesh.userData.isBack) {
+    hoverPanel.visible = false;
     return;
   }
   const item = mesh.userData.item || {};
   const c = document.createElement("canvas");
-  c.width = 1024;
-  c.height = 256;
+  c.width = 512;
+  c.height = 380;
   const ctx = c.getContext("2d");
-  ctx.fillStyle = "rgba(10,10,14,.85)";
-  ctx.fillRect(0, 0, 1024, 256);
+  ctx.fillStyle = "rgba(10,10,14,.88)";
+  ctx.fillRect(0, 0, 512, 380);
   ctx.fillStyle = "#ffd479";
-  ctx.font = "bold 52px sans-serif";
+  ctx.font = "bold 44px sans-serif";
   ctx.textAlign = "center";
   const words = String(item.title ?? "").split(/\s+/);
   let line = "";
   const lines = [];
   for (const w of words) {
-    if (ctx.measureText(`${line} ${w}`).width > 960 && line) {
+    if (ctx.measureText(`${line} ${w}`).width > 470 && line) {
       lines.push(line);
       line = w;
     } else {
@@ -567,20 +612,48 @@ function updateHoverLabel(mesh) {
     }
   }
   if (line) lines.push(line);
-  lines.slice(0, 2).forEach((L, i) => ctx.fillText(L, 512, 82 + i * 60));
+  lines.slice(0, 5).forEach((L, i) => ctx.fillText(L, 256, 70 + i * 52));
   if (item.author) {
     ctx.fillStyle = "rgba(255,255,255,.75)";
-    ctx.font = "36px sans-serif";
-    ctx.fillText(String(item.author).slice(0, 40), 512, 82 + Math.min(lines.length, 2) * 60 + 8);
+    ctx.font = "30px sans-serif";
+    ctx.fillText(String(item.author).slice(0, 34), 256, 70 + Math.min(lines.length, 5) * 52 + 14);
   }
-  hoverLabel.material.map?.dispose();
+  hoverPanel.userData.plate.material.map?.dispose();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  hoverLabel.material.map = tex;
-  hoverLabel.material.needsUpdate = true;
-  hoverLabel.position.set(mesh.position.x, mesh.position.y + CARD_H / 2 + 0.26, 0.02);
-  hoverLabel.visible = true;
-  if (!hoverLabel.parent) shelfGroup.add(hoverLabel); // shelfGroup.clear() dropped it
+  hoverPanel.userData.plate.material.map = tex;
+  hoverPanel.userData.plate.material.needsUpdate = true;
+  // thumbnail loads async; a stale response must not overwrite a newer hover
+  const thumb = hoverPanel.userData.thumb;
+  thumb.material.map?.dispose();
+  thumb.material.map = null;
+  thumb.material.color.set("#20202a");
+  thumb.material.needsUpdate = true;
+  if (client && item.mangaId) {
+    client
+      .pageUrl(item.mangaId, item.coverOrder ?? 0, 0)
+      .then((url) => {
+        if (req !== hoverPanelReq) return;
+        new THREE.TextureLoader().load(url, (t) => {
+          if (req !== hoverPanelReq) {
+            t.dispose();
+            return;
+          }
+          t.colorSpace = THREE.SRGBColorSpace;
+          thumb.material.map = t;
+          thumb.material.color.set("#ffffff");
+          thumb.material.needsUpdate = true;
+        });
+      })
+      .catch(() => {});
+  }
+  hoverPanel.position.set(
+    ((SHELF_COLS - 1) / 2) * GAP_X + CARD_W / 2 + 0.16 + 0.23,
+    0.1,
+    0.02,
+  );
+  hoverPanel.visible = true;
+  if (!hoverPanel.parent) shelfGroup.add(hoverPanel); // shelfGroup.clear() dropped it
 }
 
 // Floating "2 / 4 · A/B = more" counter above the wall so paging is obvious.
@@ -680,6 +753,7 @@ function teleportToBook() {
 
 function enterLibraryWall(page = 0) {
   wallPage = page;
+  wallBackFn = null; // top level: nowhere back to
   teleportToShelf(); // take you to the library, it doesn't come to you
   const groups = new Map();
   for (const m of libraryManga) {
@@ -697,6 +771,8 @@ function enterLibraryWall(page = 0) {
       .map((f) => ({
         title: f,
         author: `${groups.get(f).length} work${groups.get(f).length === 1 ? "" : "s"}`,
+        mangaId: groups.get(f)[0].id, // folder card wears the first comic's cover
+        coverOrder: 0,
         activate: () => enterFolderWall(f),
       }));
     const looseItems = (groups.get("") ?? []).map((m) => ({
@@ -704,7 +780,7 @@ function enterLibraryWall(page = 0) {
       author: m.author,
       mangaId: m.id,
       coverOrder: 0,
-      activate: () => enterChapterWall(m),
+      activate: () => enterChapterWall(m, () => enterLibraryWall(0)),
     }));
     buildWall(folderItems.concat(looseItems), "library");
   } else {
@@ -714,7 +790,7 @@ function enterLibraryWall(page = 0) {
         author: m.author,
         mangaId: m.id,
         coverOrder: 0,
-        activate: () => enterChapterWall(m),
+        activate: () => enterChapterWall(m, () => enterLibraryWall(0)),
       })),
       "library",
     );
@@ -731,6 +807,7 @@ function enterLibraryWall(page = 0) {
 // One shelf per subfolder: the works inside, titled by file, open as usual.
 function enterFolderWall(folder) {
   wallPage = 0;
+  wallBackFn = () => enterLibraryWall(0);
   buildWall(
     libraryManga
       .filter((m) => (m.folder ?? "") === folder)
@@ -739,7 +816,7 @@ function enterFolderWall(folder) {
         author: m.author,
         mangaId: m.id,
         coverOrder: 0,
-        activate: () => enterChapterWall(m),
+        activate: () => enterChapterWall(m, () => enterFolderWall(folder)),
       })),
     "folder",
   );
@@ -748,8 +825,9 @@ function enterFolderWall(folder) {
   setHint("Point + trigger = open · B = back · A/B = page");
 }
 
-async function enterChapterWall(m) {
+async function enterChapterWall(m, backFn = null) {
   wallPage = 0;
+  wallBackFn = backFn;
   try {
     const data = await client.chapters(m.id);
     const chapters = data.chapters.nodes.slice().reverse(); // newest first
@@ -780,7 +858,9 @@ function shelfPrev() {
     wallPage--;
     buildWall(wallItems, wallLevel);
   } else if (wallLevel === "chapters" || wallLevel === "folder") {
-    enterLibraryWall(0);
+    const f = wallBackFn;
+    if (f) f();
+    else enterLibraryWall(0);
   }
   // B on page 1 of the library does NOTHING (no accidental book-opening)
 }
