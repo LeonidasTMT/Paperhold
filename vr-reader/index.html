@@ -40,9 +40,11 @@
   }
   .folder-head.back { cursor: pointer; display: inline-block; }
   #library-list.shelf {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--shelf-col, 150px), 1fr));
     gap: 10px;
   }
+  button.seg-on { background: #3182ce; }
   .shelf-card { padding: 6px; }
   .shelf-thumb {
     width: 100%; aspect-ratio: 2 / 3; object-fit: cover; display: block;
@@ -124,6 +126,9 @@
         <h2 style="font-size:15px">Library</h2>
         <button id="landing-ar-btn">Enter AR</button>
         <button id="landing-vr-btn">Enter VR</button>
+        <button class="secondary" id="den-large">Large</button>
+        <button class="secondary" id="den-regular">Regular</button>
+        <button class="secondary" id="den-dense">Dense</button>
       </div>
       <div class="list" id="library-list"></div>
     </div>

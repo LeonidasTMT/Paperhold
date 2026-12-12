@@ -409,12 +409,44 @@ shelfGroup.lookAt(0, 1.5, 0);
   worldRoot.add(beacon); // part of the room
 }
 
-const SHELF_COLS = 4;
-const SHELF_ROWS = 3;
+let SHELF_COLS = 4;
+let SHELF_ROWS = 3;
 const CARD_W = 0.21;
 const CARD_H = 0.3;
 const GAP_X = 0.26;
 const GAP_Y = 0.36;
+
+// shelf density: large / regular / dense, shared by the VR wall and the
+// landing grid (column width); "regular" is the historical 4x3 wall
+const DENSITIES = {
+  large: { cols: 3, rows: 2, col: 200 },
+  regular: { cols: 4, rows: 3, col: 150 },
+  dense: { cols: 6, rows: 4, col: 110 },
+};
+let densityKey = "regular";
+try {
+  densityKey = localStorage.getItem("vr-density") || "regular";
+  if (!DENSITIES[densityKey]) densityKey = "regular";
+} catch {}
+function applyDensity() {
+  const d = DENSITIES[densityKey] || DENSITIES.regular;
+  SHELF_COLS = d.cols;
+  SHELF_ROWS = d.rows;
+  document.documentElement.style.setProperty("--shelf-col", d.col + "px");
+  for (const k of Object.keys(DENSITIES)) {
+    $("den-" + k)?.classList.toggle("seg-on", k === densityKey);
+  }
+}
+function setDensity(k) {
+  if (!DENSITIES[k]) return;
+  densityKey = k;
+  try {
+    localStorage.setItem("vr-density", k);
+  } catch {}
+  applyDensity();
+  renderLanding();
+  if (renderer.xr.isPresenting && wallItems) buildWall(wallItems, wallLevel);
+}
 const raycaster = new THREE.Raycaster();
 const _m4 = new THREE.Matrix4();
 
@@ -578,12 +610,10 @@ function updateHoverLabel(mesh) {
       new THREE.PlaneGeometry(0.42, 0.56),
       new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, color: "#20202a" }),
     );
-    hoverPanel.userData.thumb.position.y = 0.3;
     hoverPanel.userData.plate = new THREE.Mesh(
       new THREE.PlaneGeometry(0.46, 0.34),
       new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide }),
     );
-    hoverPanel.userData.plate.position.y = -0.14;
     hoverPanel.add(hoverPanel.userData.thumb, hoverPanel.userData.plate);
   }
   if (!mesh || mesh.userData.isBack) {
@@ -600,6 +630,8 @@ function updateHoverLabel(mesh) {
   ctx.fillStyle = "#ffd479";
   ctx.font = "bold 44px sans-serif";
   ctx.textAlign = "center";
+  // fixed layout so the plate never jumps between hovers: title block is
+  // always 4 lines tall (ellipsis on overflow), author pinned to the bottom
   const words = String(item.title ?? "").split(/\s+/);
   let line = "";
   const lines = [];
@@ -612,11 +644,13 @@ function updateHoverLabel(mesh) {
     }
   }
   if (line) lines.push(line);
-  lines.slice(0, 5).forEach((L, i) => ctx.fillText(L, 256, 70 + i * 52));
+  const shown = lines.slice(0, 4);
+  if (lines.length > 4 && shown.length) shown[3] = shown[3].slice(0, 18) + "…";
+  shown.forEach((L, i) => ctx.fillText(L, 256, 70 + i * 52));
   if (item.author) {
     ctx.fillStyle = "rgba(255,255,255,.75)";
     ctx.font = "30px sans-serif";
-    ctx.fillText(String(item.author).slice(0, 34), 256, 70 + Math.min(lines.length, 5) * 52 + 14);
+    ctx.fillText(String(item.author).slice(0, 34), 256, 352);
   }
   hoverPanel.userData.plate.material.map?.dispose();
   const tex = new THREE.CanvasTexture(c);
@@ -647,9 +681,14 @@ function updateHoverLabel(mesh) {
       })
       .catch(() => {});
   }
+  // pinned to the BOTTOM of the wall, right side: panel foot aligns with
+  // the shelf's bottom edge instead of hanging off the top
+  const panelBot = -((SHELF_ROWS - 1) / 2) * GAP_Y - CARD_H / 2;
+  hoverPanel.userData.plate.position.y = panelBot + 0.17;
+  hoverPanel.userData.thumb.position.y = panelBot + 0.34 + 0.03 + 0.28;
   hoverPanel.position.set(
     ((SHELF_COLS - 1) / 2) * GAP_X + CARD_W / 2 + 0.16 + 0.23,
-    0.1,
+    0,
     0.02,
   );
   hoverPanel.visible = true;
@@ -755,6 +794,11 @@ function teleportToBook() {
 // render these, so folder cards, covers and drill-down can never drift apart
 // again. kind:"folder" cards carry the first work's id as mangaId so they
 // wear its cover everywhere.
+// Returns { all, root }: `all` materializes EVERY work (folder-tagged) plus
+// folder cards; `root` is what the library wall / landing show at top level
+// (folder cards + loose works). Folder shelves and the landing drill-down
+// filter `all` - before this returned only folder+loose items, so drilling
+// into a folder filtered an empty set and showed nothing but BACK.
 function libraryShelfItems() {
   const groups = new Map();
   for (const m of libraryManga) {
@@ -764,6 +808,7 @@ function libraryShelfItems() {
   }
   const names = [...groups.keys()].sort((a, b) => a.localeCompare(b));
   const grouped = names.length > 1 || names[0] !== "";
+  const toLibrary = () => enterLibraryWall(0);
   const work = (m, back) => ({
     kind: "work",
     folder: m.folder ?? "",
@@ -774,30 +819,35 @@ function libraryShelfItems() {
     m,
     activate: () => enterChapterWall(m, back),
   });
-  const toLibrary = () => enterLibraryWall(0);
-  if (grouped) {
-    const folderItems = names
-      .filter((f) => f !== "")
-      .map((f) => ({
-        kind: "folder",
-        folder: f,
-        title: f,
-        author: `${groups.get(f).length} work${groups.get(f).length === 1 ? "" : "s"}`,
-        mangaId: groups.get(f)[0].id, // folder card wears the first comic's cover
-        coverOrder: 0,
-        activate: () => enterFolderWall(f),
-      }));
-    const looseItems = (groups.get("") ?? []).map((m) => work(m, toLibrary));
-    return folderItems.concat(looseItems);
+  const all = [];
+  for (const f of names) {
+    const back = f === "" ? toLibrary : () => enterFolderWall(f);
+    for (const m of groups.get(f)) all.push(work(m, back));
   }
-  return libraryManga.map((m) => work(m, toLibrary));
+  const folderCards = grouped
+    ? names
+        .filter((f) => f !== "")
+        .map((f) => ({
+          kind: "folder",
+          folder: f,
+          title: f,
+          author: `${groups.get(f).length} work${groups.get(f).length === 1 ? "" : "s"}`,
+          mangaId: groups.get(f)[0].id, // folder card wears the first comic's cover
+          coverOrder: 0,
+          activate: () => enterFolderWall(f),
+        }))
+    : [];
+  const root = grouped
+    ? folderCards.concat(all.filter((it) => it.folder === ""))
+    : all;
+  return { all, root, grouped };
 }
 
 function enterLibraryWall(page = 0) {
   wallPage = page;
   wallBackFn = null; // top level: nowhere back to
   teleportToShelf(); // take you to the library, it doesn't come to you
-  buildWall(libraryShelfItems(), "library");
+  buildWall(libraryShelfItems().root, "library");
   shelfGroup.visible = true;
   if (book) book.group.visible = false;
   setHint("Point + trigger = open · A/B = page · stick-click = this wall");
@@ -808,7 +858,7 @@ function enterFolderWall(folder) {
   wallPage = 0;
   wallBackFn = () => enterLibraryWall(0);
   buildWall(
-    libraryShelfItems().filter((it) => it.kind === "work" && it.folder === folder),
+    libraryShelfItems().all.filter((it) => it.kind === "work" && it.folder === folder),
     "folder",
   );
   shelfGroup.visible = true;
@@ -1112,10 +1162,10 @@ function renderLanding() {
   const list = $("library-list");
   list.innerHTML = "";
   list.classList.add("shelf");
-  const all = libraryShelfItems();
+  const s = libraryShelfItems();
   const items = landingFolder
-    ? all.filter((it) => it.kind === "work" && it.folder === landingFolder)
-    : all;
+    ? s.all.filter((it) => it.kind === "work" && it.folder === landingFolder)
+    : s.root;
   if (landingFolder !== null) {
     const head = document.createElement("div");
     head.className = "folder-head back";
@@ -1240,6 +1290,10 @@ $("ar-btn").onclick = startAR;
 $("vr-btn").onclick = startVR;
 $("landing-ar-btn").onclick = startAR;
 $("landing-vr-btn").onclick = startVR;
+$("den-large").onclick = () => setDensity("large");
+$("den-regular").onclick = () => setDensity("regular");
+$("den-dense").onclick = () => setDensity("dense");
+applyDensity();
 $("prev-btn").onclick = () => book?.prev();
 $("next-btn").onclick = () => book?.next();
 // every size change persists, so the book opens at the size you left it
