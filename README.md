@@ -98,7 +98,9 @@ Manga/
 
 - Chapter-marked folders become a single entry (the chapter wall lists the
   archives as chapters). On the shelf these wear a gold "SERIES" ribbon so
-  they never read as one-shots.
+  they never read as one-shots; plain subfolder groups wear the same gold
+  frame with a "FOLDER" ribbon and their work count. Only single loose
+  works keep the plain white frame.
 - Everything else stays flat: each `.cbz`/`.zip` = one entry presented as
   a single "Full" chapter, and a folder holding images directly = one
   entry. Mixed folders (some markers, some not) never collapse.

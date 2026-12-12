@@ -496,20 +496,22 @@ function coverTexture(item) {
   for (const ch of String(item.title ?? "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   ctx.fillStyle = `hsl(${h % 360}, 30%, 24%)`;
   ctx.fillRect(0, 0, 256, 360);
-  // series folders (chapter-marked archives collapsed into one entry) get a
-  // gold frame + top ribbon so they read as multi-chapter at a glance;
-  // one-shots keep the plain white frame
+  // anything that is not a one-shot gets the gold frame + top ribbon so it
+  // reads as a group at a glance: SERIES = chapter-marked folders collapsed
+  // into one entry, FOLDER = plain subfolder groups; one-shots stay plain
   const isSeries = item.kind === "series";
-  ctx.strokeStyle = isSeries ? "#ffd479" : "rgba(255,255,255,.25)";
+  const isFolder = item.kind === "folder";
+  const gold = isSeries || isFolder;
+  ctx.strokeStyle = gold ? "#ffd479" : "rgba(255,255,255,.25)";
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 250, 354);
-  if (isSeries) {
+  if (gold) {
     ctx.fillStyle = "#ffd479";
     ctx.fillRect(3, 3, 250, 40);
     ctx.fillStyle = "#14141a";
     ctx.font = "bold 24px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("SERIES", 128, 31);
+    ctx.fillText(isSeries ? "SERIES" : "FOLDER", 128, 31);
   }
   ctx.fillStyle = "#fff";
   ctx.textAlign = "center";
@@ -1193,7 +1195,7 @@ function renderLanding() {
   }
   for (const it of items) {
     const card = document.createElement("div");
-    card.className = it.kind === "series" ? "card shelf-card series" : "card shelf-card";
+    card.className = it.kind !== "work" ? "card shelf-card series" : "card shelf-card";
     const img = document.createElement("img");
     img.className = "shelf-thumb";
     img.alt = "";
