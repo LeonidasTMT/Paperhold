@@ -1109,7 +1109,23 @@ async function connect() {
 function renderLibrary(manga) {
   const list = $("library-list");
   list.innerHTML = "";
-  for (const m of manga) {
+  // mirror the VR shelf: subfolders become headed groups, loose files last
+  const anyFolder = manga.some((m) => (m.folder ?? "") !== "");
+  const rows = anyFolder
+    ? manga
+        .slice()
+        .sort((a, b) => (a.folder ?? "").localeCompare(b.folder ?? "") || a.title.localeCompare(b.title))
+    : manga;
+  let cur = null;
+  for (const m of rows) {
+    const f = m.folder ?? "";
+    if (anyFolder && f !== cur) {
+      cur = f;
+      const h = document.createElement("div");
+      h.className = "folder-head";
+      h.textContent = f || "(loose files)";
+      list.appendChild(h);
+    }
     const card = document.createElement("div");
     card.className = "card";
     card.innerHTML = `<div>${escapeHtml(m.title)}</div>
@@ -1196,6 +1212,8 @@ $("exit-btn").onclick = exitViewer;
 $("library-btn").onclick = goLibrary;
 $("ar-btn").onclick = startAR;
 $("vr-btn").onclick = startVR;
+$("landing-ar-btn").onclick = startAR;
+$("landing-vr-btn").onclick = startVR;
 $("prev-btn").onclick = () => book?.prev();
 $("next-btn").onclick = () => book?.next();
 // every size change persists, so the book opens at the size you left it

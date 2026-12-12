@@ -34,6 +34,10 @@
   }
   .card:hover { border-color: #3182ce; }
   .card .sub { color: #999; font-size: 12px; margin-top: 4px; }
+  .folder-head {
+    margin: 14px 0 6px; font-weight: 700; color: #ffd479;
+    border-bottom: 1px solid rgba(255,255,255,.15); padding-bottom: 4px;
+  }
   .chapters { max-height: 55vh; overflow-y: auto; }
   .status { color: #f6ad55; font-size: 13px; min-height: 18px; margin: 8px 0; }
   .hidden { display: none !important; }
@@ -105,7 +109,11 @@
     <p style="font-size:13px"><a href="./padtest.html" style="color:#4a9eda">Controller button test / mapping</a> — run it once if A/B/stick-click don't match in the reader</p>
 
     <div id="library-section" class="hidden">
-      <h2 style="font-size:15px">Library</h2>
+      <div class="row">
+        <h2 style="font-size:15px">Library</h2>
+        <button id="landing-ar-btn">Enter AR</button>
+        <button id="landing-vr-btn">Enter VR</button>
+      </div>
       <div class="list" id="library-list"></div>
     </div>
 
