@@ -206,11 +206,11 @@ for (let i = 0; i < 2; i++) {
 // Verified on Quest (probe, 2026-06): Meta's gamepad layout is NOT standard —
 //   face buttons: [4]=A/X, [5]=B/Y   stick click: [3]   trigger: [0]   grip: [1]
 // Both controllers report the same indices, so left X=next, left Y=prev too.
-const BTN_DEFAULT = { next: 4, prev: 5, catalog: 3 };
+const BTN_DEFAULT = { next: 4, prev: 5, library: 3 };
 let btnMap = { ...BTN_DEFAULT };
 try {
   const saved = JSON.parse(localStorage.getItem("vr-btnmap") || "null");
-  if (saved && Number.isInteger(saved.next) && Number.isInteger(saved.prev) && Number.isInteger(saved.catalog)) {
+  if (saved && Number.isInteger(saved.next) && Number.isInteger(saved.prev) && Number.isInteger(saved.library)) {
     btnMap = saved;
   }
 } catch {}
@@ -232,12 +232,12 @@ function updateXRInput() {
         if (shelfGroup.visible) {
           if (i === btnMap.next) shelfNext();
           else if (i === btnMap.prev) shelfPrev();
-          else if (i === btnMap.catalog) enterLibraryWall(0);
+          else if (i === btnMap.library) enterLibraryWall(0);
         } else {
           // A (btnMap.next) tap = next page; trigger tap/hold in the poll loop
           if (i === btnMap.next) book?.next();
           else if (i === btnMap.prev) book?.prev();
-          else if (i === btnMap.catalog) goCatalog();
+          else if (i === btnMap.library) goLibrary();
         }
       }
       wasPressed.set(key, down);
@@ -424,6 +424,8 @@ let wallCovers = [];
 let wallLevel = null; // "library" | "chapters"
 let wallPage = 0;
 let hoveredCover = null;
+let hoverLabel = null;
+let hoverLabelFor = null;
 
 const HINT_READ =
   "stick ←→ turn · click library · grip+stick ↑↓ size ←→ ∠ · A/B or trigger tap page · hold trigger + move hand = sweep page";
@@ -502,6 +504,8 @@ function buildWall(items, level) {
   wallItems = items;
   wallLevel = level;
   hoveredCover = null;
+  hoverLabelFor = null;
+  if (hoverLabel) hoverLabel.visible = false;
   wallIndicator = null; // cleared above; rebuilt at the end
   const perPage = SHELF_COLS * SHELF_ROWS;
   const pages = Math.max(1, Math.ceil(items.length / perPage));
@@ -524,6 +528,59 @@ function buildWall(items, level) {
     tryCoverImage(mesh, item);
   });
   updateWallIndicator(items.length);
+}
+
+// Pointed-at title: a label floats over whichever cover the ray lands on,
+// because once real cover art loads the card itself shows no title.
+function updateHoverLabel(mesh) {
+  if (mesh === hoverLabelFor) return;
+  hoverLabelFor = mesh;
+  if (!hoverLabel) {
+    hoverLabel = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.7, 0.42),
+      new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide }),
+    );
+  }
+  if (!mesh) {
+    hoverLabel.visible = false;
+    return;
+  }
+  const item = mesh.userData.item || {};
+  const c = document.createElement("canvas");
+  c.width = 1024;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "rgba(10,10,14,.85)";
+  ctx.fillRect(0, 0, 1024, 256);
+  ctx.fillStyle = "#ffd479";
+  ctx.font = "bold 52px sans-serif";
+  ctx.textAlign = "center";
+  const words = String(item.title ?? "").split(/\s+/);
+  let line = "";
+  const lines = [];
+  for (const w of words) {
+    if (ctx.measureText(`${line} ${w}`).width > 960 && line) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = line ? `${line} ${w}` : w;
+    }
+  }
+  if (line) lines.push(line);
+  lines.slice(0, 2).forEach((L, i) => ctx.fillText(L, 512, 82 + i * 60));
+  if (item.author) {
+    ctx.fillStyle = "rgba(255,255,255,.75)";
+    ctx.font = "36px sans-serif";
+    ctx.fillText(String(item.author).slice(0, 40), 512, 82 + Math.min(lines.length, 2) * 60 + 8);
+  }
+  hoverLabel.material.map?.dispose();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  hoverLabel.material.map = tex;
+  hoverLabel.material.needsUpdate = true;
+  hoverLabel.position.set(mesh.position.x, mesh.position.y + CARD_H / 2 + 0.26, 0.02);
+  hoverLabel.visible = true;
+  if (!hoverLabel.parent) shelfGroup.add(hoverLabel); // shelfGroup.clear() dropped it
 }
 
 // Floating "2 / 4 · A/B = more" counter above the wall so paging is obvious.
@@ -624,19 +681,71 @@ function teleportToBook() {
 function enterLibraryWall(page = 0) {
   wallPage = page;
   teleportToShelf(); // take you to the library, it doesn't come to you
-  buildWall(
-    libraryManga.map((m) => ({
+  const groups = new Map();
+  for (const m of libraryManga) {
+    const f = m.folder ?? "";
+    if (!groups.has(f)) groups.set(f, []);
+    groups.get(f).push(m);
+  }
+  const names = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  const grouped = names.length > 1 || names[0] !== "";
+  if (grouped) {
+    // subfolder structure respected: one shelf entry per folder (trigger
+    // descends into the works inside), loose root files stay as direct cards
+    const folderItems = names
+      .filter((f) => f !== "")
+      .map((f) => ({
+        title: f,
+        author: `${groups.get(f).length} work${groups.get(f).length === 1 ? "" : "s"}`,
+        activate: () => enterFolderWall(f),
+      }));
+    const looseItems = (groups.get("") ?? []).map((m) => ({
       title: m.title,
       author: m.author,
       mangaId: m.id,
       coverOrder: 0,
       activate: () => enterChapterWall(m),
-    })),
-    "library",
+    }));
+    buildWall(folderItems.concat(looseItems), "library");
+  } else {
+    buildWall(
+      libraryManga.map((m) => ({
+        title: m.title,
+        author: m.author,
+        mangaId: m.id,
+        coverOrder: 0,
+        activate: () => enterChapterWall(m),
+      })),
+      "library",
+    );
+  }
+  shelfGroup.visible = true;
+  if (book) book.group.visible = false;
+  setHint(
+    grouped
+      ? "Point + trigger = open folder · A/B = page · stick-click = this wall"
+      : "Point + trigger = open · A/B = page · stick-click = this wall",
+  );
+}
+
+// One shelf per subfolder: the works inside, titled by file, open as usual.
+function enterFolderWall(folder) {
+  wallPage = 0;
+  buildWall(
+    libraryManga
+      .filter((m) => (m.folder ?? "") === folder)
+      .map((m) => ({
+        title: m.title,
+        author: m.author,
+        mangaId: m.id,
+        coverOrder: 0,
+        activate: () => enterChapterWall(m),
+      })),
+    "folder",
   );
   shelfGroup.visible = true;
   if (book) book.group.visible = false;
-  setHint("Point + trigger = open · A/B = page · stick-click = this wall");
+  setHint("Point + trigger = open · B = back · A/B = page");
 }
 
 async function enterChapterWall(m) {
@@ -670,7 +779,7 @@ function shelfPrev() {
   if (wallPage > 0) {
     wallPage--;
     buildWall(wallItems, wallLevel);
-  } else if (wallLevel === "chapters") {
+  } else if (wallLevel === "chapters" || wallLevel === "folder") {
     enterLibraryWall(0);
   }
   // B on page 1 of the library does NOTHING (no accidental book-opening)
@@ -703,6 +812,7 @@ function updateShelfHoverInner() {
     if (c.userData.ray) c.userData.ray.scale.z = 2.5;
   }
   hoveredCover = hit; // trigger-tap opens whatever the ray lands on
+  updateHoverLabel(hit);
 }
 
 // ---------- persistent placement ----------
@@ -772,7 +882,7 @@ async function startAR() {
   }
 }
 
-function goCatalog() {
+function goLibrary() {
   if (renderer.xr.isPresenting) {
     enterLibraryWall(0); // in-headset: swap to the shelf wall, stay in VR
     return;
@@ -1003,7 +1113,7 @@ $("back-to-library").onclick = () => {
   $("chapters-section").classList.add("hidden");
 };
 $("exit-btn").onclick = exitViewer;
-$("catalog-btn").onclick = goCatalog;
+$("library-btn").onclick = goLibrary;
 $("ar-btn").onclick = startAR;
 $("vr-btn").onclick = startVR;
 $("prev-btn").onclick = () => book?.prev();

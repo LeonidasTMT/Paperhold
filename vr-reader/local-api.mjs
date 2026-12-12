@@ -8,7 +8,7 @@
 
 import { readFile, readdir, stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import zlib from "node:zlib";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"]);
@@ -76,6 +76,13 @@ async function collectImages(dir) {
   return out.sort((a, b) => naturalSort(basename(a), basename(b)));
 }
 
+/** Relative parent-directory path of `file` under `root`, slash-separated;
+ *  "" when the file sits directly in root. Drives library folder grouping. */
+function relFolder(root, file) {
+  const rel = dirname(file).slice(root.length).replace(/^[\\/]+|[\\/]+$/g, "");
+  return rel ? rel.split(/[\\/]+/).join("/") : "";
+}
+
 /**
  * Scan a folder and build the library index.
  * @returns {Promise<Array<{id:number,title:string,kind:'archive'|'images',path:string,zip?:object,images?:string[]}>>}
@@ -108,7 +115,7 @@ export async function scanLibrary(root) {
               .sort((a, b) => naturalSort(a.name, b.name));
             if (pages.length) {
               // store only the entry table; pages are extracted from disk on demand
-              items.push({ id: id++, title: name.replace(/\.(cbz|zip)$/i, ""), kind: "archive", path: full, pages });
+              items.push({ id: id++, title: name.replace(/\.(cbz|zip)$/i, ""), kind: "archive", path: full, folder: relFolder(root, full), pages });
             }
           } catch (err) {
             console.warn(`skipping ${name}: ${err.message}`);
@@ -126,6 +133,7 @@ export async function scanLibrary(root) {
         title: basename(dir),
         kind: "images",
         path: dir,
+        folder: relFolder(root, loose[0]),
         images: loose,
       });
     }
@@ -227,7 +235,7 @@ export function makeLocalApiHandler(library) {
             json(res, {
               data: {
                 mangas: {
-                  nodes: library.map((m) => ({ id: m.id, title: m.title, inLibrary: true })),
+                  nodes: library.map((m) => ({ id: m.id, title: m.title, folder: m.folder, inLibrary: true })),
                 },
               },
             });

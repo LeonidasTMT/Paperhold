@@ -36,13 +36,20 @@ export class SuwayomiClient {
 
   /** Library manga (only ones marked in-library). */
   async library(limit = 100) {
-    const q = `query ($first: Int) {
+    // folder drives shelf grouping in local-folder mode; real Suwayomi
+    // schemas don't know the field, so fall back to the base selection
+    const mk = (fields) => `query ($first: Int) {
       mangas(filter: { inLibrary: { equalTo: true } }, first: $first) {
-        nodes { id title author }
+        nodes { ${fields} }
       }
     }`;
-    const data = await this.graphql(q, { first: limit });
-    return data.mangas.nodes;
+    try {
+      const data = await this.graphql(mk("id title author folder"), { first: limit });
+      return data.mangas.nodes;
+    } catch {
+      const data = await this.graphql(mk("id title author"), { first: limit });
+      return data.mangas.nodes;
+    }
   }
 
   /** Chapters of a manga, in source order. */
