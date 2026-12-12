@@ -85,20 +85,29 @@ The folder scanner walks your library recursively; any layout of `.cbz` /
 ```
 Manga/
 ├── Some Series/
-│   ├── chapter-01.cbz      each .cbz/.zip = one library entry
-│   └── chapter-02.cbz      one archive per chapter; order = natural
-│                           sort of the file names
+│   ├── chapter-01.cbz      a folder whose archives ALL carry chapter
+│   └── chapter-02.cbz      markers collapses into ONE entry with one
+│                           chapter per archive, ordered by the numbers
+├── Another Series/
+│   ├── ch. 01.cbz          markers: chapter / ch / episode / ep / # plus
+│   └── episode-02.cbz      a number, any case, any spacing
 └── Loose Image Series/
     ├── 001.jpg             a folder holding images directly = one entry
     └── 002.png
 ```
 
-- Title = file name without extension (archives), or folder name (image
-  folders); pages sort naturally inside an archive or folder (`2.jpg`
+- Chapter-marked folders become a single entry (the chapter wall lists the
+  archives as chapters). On the shelf these wear a gold "SERIES" ribbon so
+  they never read as one-shots.
+- Everything else stays flat: each `.cbz`/`.zip` = one entry presented as
+  a single "Full" chapter, and a folder holding images directly = one
+  entry. Mixed folders (some markers, some not) never collapse.
+- Subfolders otherwise act as shelf groups: one card per folder (with a
+  work count), trigger descends into it; loose root files sit beside the
+  folder cards. The landing page shows the same arrangement.
+- Title = file name without extension (archives), folder name (series and
+  image folders); pages sort naturally inside an archive or folder (`2.jpg`
   before `10.jpg`).
-- A whole `.cbz` is presented as one chapter; split multi-chapter works
-  into `chapter-01.cbz`, `chapter-02.cbz`, … and name them in reading
-  order.
 - Supported inside archives: stored and deflate entries (plain Node ZIP
   reader, no external tool); page formats: jpg / png / webp / gif / bmp.
 

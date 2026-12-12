@@ -12,6 +12,8 @@ import { basename, dirname, extname, join } from "node:path";
 import zlib from "node:zlib";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"]);
+const CH_RE = /(?:\b(?:chapter|chap|ch|episode|ep)\b|[#№])\s*[-_. ]?(\d{1,4}(?:\.\d+)?)/i;
+
 const ARCHIVE_EXT = new Set([".cbz", ".zip"]);
 const PAGE_CACHE_MAX = 400; // decompressed pages kept in memory
 
@@ -99,6 +101,7 @@ export async function scanLibrary(root) {
       return;
     }
     let dirHasImages = false;
+    const dirArchives = [];
     for (const name of names.sort(naturalSort)) {
       const full = join(dir, name);
       const st = await stat(full);
@@ -115,13 +118,44 @@ export async function scanLibrary(root) {
               .sort((a, b) => naturalSort(a.name, b.name));
             if (pages.length) {
               // store only the entry table; pages are extracted from disk on demand
-              items.push({ id: id++, title: name.replace(/\.(cbz|zip)$/i, ""), kind: "archive", path: full, folder: relFolder(root, full), pages });
+              dirArchives.push({ name, full, pages });
             }
           } catch (err) {
             console.warn(`skipping ${name}: ${err.message}`);
           }
         }
       }
+    }
+    // a folder whose archives ALL carry chapter markers collapses into ONE
+    // series entry (chapters ordered by the parsed numbers); mixed folders
+    // keep the plain one-archive-per-entry behavior
+    const chNums = dirArchives.map((a) => a.name.match(CH_RE));
+    const pushArchive = (a) =>
+      items.push({
+        id: id++,
+        title: a.name.replace(/\.(cbz|zip)$/i, ""),
+        kind: "archive",
+        path: a.full,
+        folder: relFolder(root, a.full),
+        pages: a.pages,
+      });
+    if (dirArchives.length >= 2 && chNums.every(Boolean)) {
+      const withNum = dirArchives.map((a, i) => ({ a, n: Number(chNums[i][1]), label: chNums[i][1] }));
+      if (new Set(withNum.map((x) => x.n)).size === withNum.length) {
+        withNum.sort((x, y) => x.n - y.n || naturalSort(x.a.name, y.a.name));
+        items.push({
+          id: id++,
+          title: basename(dir),
+          kind: "series",
+          path: dir,
+          folder: relFolder(root, withNum[0].a.full),
+          chapters: withNum.map(({ a, label }) => ({ name: `Ch. ${label}`, path: a.full, pages: a.pages })),
+        });
+      } else {
+        for (const a of dirArchives) pushArchive(a);
+      }
+    } else {
+      for (const a of dirArchives) pushArchive(a);
     }
     // loose-image folders become a manga themselves (skip if we already descended
     // and found nothing usable — keep it simple: check direct images)
@@ -185,9 +219,7 @@ export function getPage(item, pageIndex) {
   return { buf, type: mimeFor(item, pageIndex) };
 }
 
-function mimeFor(item, pageIndex) {
-  const name =
-    item.kind === "archive" ? item.pages[pageIndex]?.name || "" : item.images[pageIndex] || "";
+function mimeFromName(name) {
   const ext = extname(name).toLowerCase();
   return (
     {
@@ -200,6 +232,26 @@ function mimeFor(item, pageIndex) {
       ".avif": "image/avif",
     }[ext] || "application/octet-stream"
   );
+}
+
+function mimeFor(item, pageIndex) {
+  const name =
+    item.kind === "archive" ? item.pages[pageIndex]?.name || "" : item.images[pageIndex] || "";
+  return mimeFromName(name);
+}
+
+/** Pages of a series chapter (ci), extracted from that chapter's archive. */
+function getPageSeries(item, ci, pageIndex) {
+  const ch = item.chapters[ci];
+  const entry = ch && ch.pages[pageIndex];
+  if (!entry) return null;
+  const key = `${item.id}:${ci}:${pageIndex}`;
+  let buf = cacheGet(key);
+  if (buf == null) {
+    buf = readZip(readFileSync(ch.path)).extract(entry);
+    cacheSet(key, buf);
+  }
+  return { buf, type: mimeFromName(entry.name) };
 }
 
 // ---------- API handler (same URL shapes as Suwayomi) ----------
@@ -243,24 +295,33 @@ export function makeLocalApiHandler(library) {
             const id = Number(JSON.parse(body).variables?.id || 0);
             const m = library.find((x) => x.id === id);
             if (!m) return json(res, { data: { manga: null } });
-            const pageCount = m.kind === "archive" ? m.pages.length : m.images.length;
+            const pageCount = m.kind === "archive" ? m.pages.length : (m.images?.length ?? 0);
+            const nodes =
+              m.kind === "series"
+                ? m.chapters.map((c, i) => ({
+                    id: m.id * 1000 + i + 1,
+                    sourceOrder: i,
+                    name: c.name,
+                    chapterNumber: i + 1,
+                    pageCount: c.pages.length,
+                    read: false,
+                  }))
+                : [
+                    {
+                      id: m.id * 1000,
+                      sourceOrder: 0,
+                      name: "Full",
+                      chapterNumber: 1,
+                      pageCount,
+                      read: false,
+                    },
+                  ];
             json(res, {
               data: {
                 manga: {
                   id: m.id,
                   title: m.title,
-                  chapters: {
-                    nodes: [
-                      {
-                        id: m.id * 1000,
-                        sourceOrder: 0,
-                        name: "Full",
-                        chapterNumber: 1,
-                        pageCount,
-                        read: false,
-                      },
-                    ],
-                  },
+                  chapters: { nodes },
                 },
               },
             });
@@ -278,7 +339,7 @@ export function makeLocalApiHandler(library) {
     const thumb = p.match(/^\/api\/manga\/(\d+)\/thumbnail/);
     if (thumb) {
       const item = library.find((x) => x.id === Number(thumb[1]));
-      const page = item && getPage(item, 0);
+      const page = item && (item.kind === "series" ? getPageSeries(item, 0, 0) : getPage(item, 0));
       if (!page) {
         res.writeHead(404);
         return res.end();
@@ -292,7 +353,11 @@ export function makeLocalApiHandler(library) {
     const pageReq = p.match(/^\/api\/manga\/(\d+)\/chapter\/(\d+)\/page\/(\d+)/);
     if (pageReq) {
       const item = byId(p);
-      const page = item && getPage(item, Number(pageReq[3]));
+      const page =
+        item &&
+        (item.kind === "series"
+          ? getPageSeries(item, Number(pageReq[2]), Number(pageReq[3]))
+          : getPage(item, Number(pageReq[3])));
       if (!page) {
         res.writeHead(404);
         return res.end();

@@ -496,9 +496,21 @@ function coverTexture(item) {
   for (const ch of String(item.title ?? "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   ctx.fillStyle = `hsl(${h % 360}, 30%, 24%)`;
   ctx.fillRect(0, 0, 256, 360);
-  ctx.strokeStyle = "rgba(255,255,255,.25)";
+  // series folders (chapter-marked archives collapsed into one entry) get a
+  // gold frame + top ribbon so they read as multi-chapter at a glance;
+  // one-shots keep the plain white frame
+  const isSeries = item.kind === "series";
+  ctx.strokeStyle = isSeries ? "#ffd479" : "rgba(255,255,255,.25)";
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 250, 354);
+  if (isSeries) {
+    ctx.fillStyle = "#ffd479";
+    ctx.fillRect(3, 3, 250, 40);
+    ctx.fillStyle = "#14141a";
+    ctx.font = "bold 24px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("SERIES", 128, 31);
+  }
   ctx.fillStyle = "#fff";
   ctx.textAlign = "center";
   ctx.font = "bold 26px sans-serif";
@@ -810,10 +822,10 @@ function libraryShelfItems() {
   const grouped = names.length > 1 || names[0] !== "";
   const toLibrary = () => enterLibraryWall(0);
   const work = (m, back) => ({
-    kind: "work",
+    kind: m.kind === "series" ? "series" : "work",
     folder: m.folder ?? "",
     title: m.title,
-    author: m.author,
+    author: m.kind === "series" ? `${m.chapters.length} chapters` : m.author,
     mangaId: m.id,
     coverOrder: 0,
     m,
@@ -827,6 +839,9 @@ function libraryShelfItems() {
   const folderCards = grouped
     ? names
         .filter((f) => f !== "")
+        // a folder that collapsed into a single series is represented by the
+        // series card itself, not a redundant folder card
+        .filter((f) => !(groups.get(f).length === 1 && groups.get(f)[0].kind === "series"))
         .map((f) => ({
           kind: "folder",
           folder: f,
@@ -838,7 +853,7 @@ function libraryShelfItems() {
         }))
     : [];
   const root = grouped
-    ? folderCards.concat(all.filter((it) => it.folder === ""))
+    ? folderCards.concat(all.filter((it) => it.folder === "" || it.kind === "series"))
     : all;
   return { all, root, grouped };
 }
@@ -1178,7 +1193,7 @@ function renderLanding() {
   }
   for (const it of items) {
     const card = document.createElement("div");
-    card.className = "card shelf-card";
+    card.className = it.kind === "series" ? "card shelf-card series" : "card shelf-card";
     const img = document.createElement("img");
     img.className = "shelf-thumb";
     img.alt = "";
