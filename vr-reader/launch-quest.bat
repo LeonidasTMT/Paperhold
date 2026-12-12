@@ -100,8 +100,8 @@ if not "!TUNNELURL!"=="" echo    TUNNEL URL (any device):  !TUNNELURL!
 if not "!TUNNELURL!"=="" echo    or with adb:            http://localhost:%PORT%/
 if "!TUNNELURL!"=="" echo    OPEN ON YOUR QUEST:       http://localhost:%PORT%/  ^(adb reverse^)
 echo    (a QR window just opened with this URL - scan it with the
-echo     Quest's built-in reader, Settings > General > Quick Controls
-echo     > QR code; or paste from the clipboard / your bookmarked
+echo     Quest's built-in reader, Settings ^> General ^> Quick Controls
+echo     ^> QR code; or paste from the clipboard / your bookmarked
 echo     launcher page, which picks this session up automatically.)
 echo   ==================================================
 echo.
