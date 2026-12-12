@@ -467,20 +467,64 @@ function setHint(text) {
 
 // Swap in the real cover art (first page of the CBZ) once it loads; the
 // title card stays visible until then so the wall never looks empty.
+// Artwork + frame/ribbon composited into one card texture: swapping the raw
+// page image in would cover the gold group frame, so the page is drawn into
+// a card-sized canvas first and the frame stamped on top. crossOrigin keeps
+// servers without CORS headers failing the load (falling back to the
+// generated card) instead of tainting the canvas.
+function composeCard(img, item) {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 360;
+  const ctx = c.getContext("2d");
+  const ir = img.width / img.height;
+  const cr = 256 / 360;
+  let sw = img.width,
+    sh = img.height,
+    sx = 0,
+    sy = 0;
+  if (ir > cr) {
+    sw = img.height * cr;
+    sx = (img.width - sw) / 2;
+  } else {
+    sh = img.width / cr;
+    sy = (img.height - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, 256, 360);
+  const gold = item.kind === "series" || item.kind === "folder";
+  ctx.strokeStyle = gold ? "#ffd479" : "rgba(255,255,255,.35)";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 250, 354);
+  if (gold) {
+    ctx.fillStyle = "#ffd479";
+    ctx.fillRect(3, 3, 250, 40);
+    ctx.fillStyle = "#14141a";
+    ctx.font = "bold 24px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(item.kind === "series" ? "SERIES" : "FOLDER", 128, 31);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 function tryCoverImage(mesh, item) {
   if (!client || !item.mangaId) return;
+  const loader = new THREE.TextureLoader();
+  loader.setCrossOrigin("anonymous");
   client
     .pageUrl(item.mangaId, item.coverOrder ?? 0, 0)
     .then((url) =>
-      new THREE.TextureLoader().load(url, (tex) => {
+      loader.load(url, (tex) => {
         if (!mesh.parent) {
           tex.dispose(); // wall was rebuilt while loading
           return;
         }
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = 8;
+        const composed = composeCard(tex.image, item);
+        tex.dispose();
         mesh.material.map?.dispose?.();
-        mesh.material.map = tex;
+        mesh.material.map = composed;
         mesh.material.needsUpdate = true;
       }),
     )
