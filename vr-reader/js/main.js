@@ -154,6 +154,9 @@ function placeBookInFront() {
 }
 
 // ---------- controllers ----------
+let seekDrag = null; // { c, frac } while the trigger drags the book's seek bar
+let bookSeekHover = false; // a controller ray landed on the bar this frame
+let bookSeekFrac = 0;
 const controllers = [];
 for (let i = 0; i < 2; i++) {
   const c = renderer.xr.getController(i);
@@ -175,8 +178,23 @@ for (let i = 0; i < 2; i++) {
     c.userData.hand = e.data.handedness;
   });
   // Trigger is SELECT-only (opens covers on the shelf wall); pages are A/B.
+  // While reading, a trigger press that lands on the seek bar drags the knob
+  // instead of turning a page; releasing commits the jump.
   c.addEventListener("selectstart", () => {
-    if (shelfGroup.visible) hoveredCover?.userData.item?.activate?.();
+    if (shelfGroup.visible) {
+      hoveredCover?.userData.item?.activate?.();
+      return;
+    }
+    if (book && book.group.visible && bookSeekHover) seekDrag = { c, frac: bookSeekFrac };
+  });
+  c.addEventListener("selectend", () => {
+    if (!seekDrag || seekDrag.c !== c) return;
+    const f = seekDrag.frac;
+    seekDrag = null;
+    if (book) {
+      book.clearSeekLive();
+      book.seekToPage(Math.max(1, Math.min(book.pageCount, Math.round(f * book.pageCount))));
+    }
   });
   c.addEventListener("squeezestart", () => {
     if (!book) return;
@@ -303,6 +321,12 @@ function pollThumbsticksInner(session, dt, frame) {
     if (gp && isDown(gp.buttons?.[0])) trig = true;
   }
   if (trig && book && book.group.visible) {
+    if (seekDrag) {
+      // the seek bar owns the trigger while dragging: no page scrub and no
+      // tap-turn underneath it
+      wasTrig = true;
+      return;
+    }
     triggerHold += dt;
     if (!scrubbing && triggerHold > HOLD_TO_GRAB) {
       // start at the hand's current angle, not at 0: grabbing mid-sweep
@@ -459,7 +483,7 @@ let hoveredCover = null;
 let wallBackFn = null; // shelfPrev/back-button target for the current wall
 
 const HINT_READ =
-  "stick ←→ turn · click library · grip+stick ↑↓ size ←→ ∠ · A/B or trigger tap page · hold trigger + move hand = sweep page";
+  "stick ←→ turn · click library · grip+stick ↑↓ size ←→ ∠ · A/B or trigger tap page · hold trigger + move hand = sweep page · point + trigger at the bar = jump";
 
 function setHint(text) {
   $("xr-hint").textContent = text;
@@ -509,12 +533,65 @@ function composeCard(img, item) {
   return tex;
 }
 
+// ---------- PDF support (vendored pdf.js, lazy-loaded) ----------
+// PDF items rasterize client-side: each page renders to a canvas and becomes
+// a PNG blob URL, so it flows through the exact same texture pipeline as
+// comic pages — book.js and the TextureLoader path stay untouched.
+const pdfDocs = new Map(); // mangaId -> Promise<pdf.js document>
+const pdfPageUrls = new Map(); // "mangaId/page" -> blob URL
+
+async function getPdfDoc(mangaId) {
+  if (!pdfDocs.has(mangaId)) {
+    pdfDocs.set(
+      mangaId,
+      (async () => {
+        const pdfjs = await import("../vendor/pdf.min.mjs");
+        pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+          "../vendor/pdf.worker.min.mjs",
+          import.meta.url,
+        ).href;
+        const data = await client.pdfData(mangaId);
+        return pdfjs.getDocument({ data }).promise;
+      })(),
+    );
+    // a failed load must not poison the cache for the next attempt
+    pdfDocs.get(mangaId).catch(() => pdfDocs.delete(mangaId));
+  }
+  return pdfDocs.get(mangaId);
+}
+
+async function pdfPageUrl(mangaId, page) {
+  const key = `${mangaId}/${page}`;
+  if (pdfPageUrls.has(key)) return pdfPageUrls.get(key);
+  const doc = await getPdfDoc(mangaId);
+  const p = await doc.getPage(page + 1);
+  const base = p.getViewport({ scale: 1 });
+  // ~1280px wide is plenty for a held book page; cap the scale so huge
+  // scan pages don't explode memory
+  const scale = Math.min(3, Math.max(1, 1280 / base.width));
+  const viewport = p.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  await p.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+  const url = URL.createObjectURL(await new Promise((r) => canvas.toBlob(r, "image/png")));
+  pdfPageUrls.set(key, url);
+  return url;
+}
+
+/** First-page URL for any card/cover: PDFs rasterize through pdf.js, everything
+ *  else goes through the regular image pipeline. */
+function coverUrl(item, page = 0) {
+  return item.pdf
+    ? pdfPageUrl(item.mangaId, page)
+    : client.pageUrl(item.mangaId, item.coverOrder ?? 0, page);
+}
+
 function tryCoverImage(mesh, item) {
   if (!client || !item.mangaId) return;
   const loader = new THREE.TextureLoader();
   loader.setCrossOrigin("anonymous");
-  client
-    .pageUrl(item.mangaId, item.coverOrder ?? 0, 0)
+  coverUrl(item)
     .then((url) =>
       loader.load(url, (tex) => {
         if (!mesh.parent) {
@@ -722,8 +799,7 @@ function updateHoverLabel(mesh) {
   thumb.material.color.set("#20202a");
   thumb.material.needsUpdate = true;
   if (client && item.mangaId) {
-    client
-      .pageUrl(item.mangaId, item.coverOrder ?? 0, 0)
+    coverUrl(item)
       .then((url) => {
         if (req !== hoverPanelReq) return;
         new THREE.TextureLoader().load(url, (t) => {
@@ -874,6 +950,7 @@ function libraryShelfItems() {
     author: m.kind === "series" ? `${m.chapters.length} chapters` : m.author,
     mangaId: m.id,
     coverOrder: 0,
+    pdf: m.kind === "pdf",
     m,
     activate: () => enterChapterWall(m, back),
   });
@@ -895,6 +972,7 @@ function libraryShelfItems() {
           author: `${groups.get(f).length} work${groups.get(f).length === 1 ? "" : "s"}`,
           mangaId: groups.get(f)[0].id, // folder card wears the first comic's cover
           coverOrder: 0,
+          pdf: groups.get(f)[0].kind === "pdf",
           activate: () => enterFolderWall(f),
         }))
     : [];
@@ -972,6 +1050,33 @@ function updateShelfHover() {
     updateShelfHoverInner();
   } catch (err) {
     console.error("updateShelfHover:", err);
+  }
+}
+
+/** While reading: ray-vs-seek-bar hover + live knob drag. The bar is the
+ *  only 3D target in read mode; the shelf wall is hidden then. */
+function updateSeekHover() {
+  bookSeekHover = false;
+  if (!book || !book.group.visible || shelfGroup.visible || !book.seekBar) {
+    book?.setSeekHover?.(false);
+    return;
+  }
+  for (const c of controllers) {
+    _m4.identity().extractRotation(c.matrixWorld);
+    raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_m4);
+    const hits = raycaster.intersectObject(book.seekBar, false);
+    if (hits.length) {
+      bookSeekHover = true;
+      if (hits[0].uv) bookSeekFrac = THREE.MathUtils.clamp(hits[0].uv.x, 0, 1);
+      if (c.userData.ray) c.userData.ray.scale.z = Math.min(hits[0].distance, 4);
+      break;
+    }
+  }
+  book.setSeekHover(bookSeekHover || Boolean(seekDrag));
+  if (seekDrag) {
+    seekDrag.frac = bookSeekFrac;
+    book.setSeekFractionLive(seekDrag.frac);
   }
 }
 
@@ -1261,8 +1366,7 @@ function renderLanding() {
       }
     };
     if (it.mangaId) {
-      client
-        .pageUrl(it.mangaId, it.coverOrder ?? 0, 0)
+      coverUrl(it)
         .then((u) => {
           img.src = u;
         })
@@ -1282,11 +1386,18 @@ async function openManga(m) {
     const list = $("chapter-list");
     list.innerHTML = "";
     const chapters = data.chapters.nodes.slice().reverse(); // newest first
+    // PDF page counts from the server's byte scan are best-effort; ask pdf.js
+    let pdfPages = null;
+    if (m.kind === "pdf") {
+      try {
+        pdfPages = (await getPdfDoc(m.id)).numPages;
+      } catch {}
+    }
     for (const ch of chapters) {
       const card = document.createElement("div");
       card.className = "card";
       card.innerHTML = `<div>${escapeHtml(ch.name || `Ch. ${ch.chapterNumber}`)}</div>
-        <div class="sub">${ch.pageCount} pages${ch.read ? " · read" : ""}</div>`;
+        <div class="sub">${pdfPages ?? ch.pageCount} pages${ch.read ? " · read" : ""}</div>`;
       card.onclick = () => openChapter(m, ch);
       list.appendChild(card);
     }
@@ -1298,17 +1409,28 @@ async function openManga(m) {
   }
 }
 
-function openChapter(manga, chapter) {
+async function openChapter(manga, chapter) {
   book?.dispose();
   if (heldBy) {
     heldBy.remove(book?.group);
     heldBy = null;
   }
 
+  let ch = chapter;
+  let loadPage;
+  if (manga.kind === "pdf") {
+    // the true page count comes from pdf.js, not the server's byte scan
+    const doc = await getPdfDoc(manga.id);
+    ch = { ...chapter, pageCount: doc.numPages };
+    loadPage = (i) => pdfPageUrl(manga.id, i);
+  } else {
+    loadPage = (i) => client.pageUrl(manga.id, ch.sourceOrder, i, { updateProgress: false });
+  }
+
   book = new MangaBook({
-    pageCount: chapter.pageCount,
+    pageCount: ch.pageCount,
     title: manga.title,
-    loadPage: (i) => client.pageUrl(manga.id, chapter.sourceOrder, i, { updateProgress: false }),
+    loadPage,
   });
   book.onChange = updatePageLabel;
   worldRoot.add(book.group); // the book is part of the room
@@ -1443,6 +1565,7 @@ function animateFrame(time, frame) {
   updateXRInput();
   pollThumbsticks(dt, frame);
   updateShelfHover();
+  updateSeekHover();
   tickEnvironment(env, time / 1000);
   if (renderer.xr.isPresenting && ++settleFrames > 8) {
     if (placeBookPending) {

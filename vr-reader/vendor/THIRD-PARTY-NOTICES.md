@@ -22,6 +22,14 @@ vendored verbatim (MIT): https://github.com/kazuhikoarase/qrcode-generator
 It is used only by `tools/make-qr.mjs` (server-side QR writing for session
 and demo links); the reader page itself never loads it.
 
+## pdf.js
+
+`vendor/pdf.min.mjs` + `vendor/pdf.worker.min.mjs` are pdf.js 4.10.38 (Mozilla
+Foundation), vendored verbatim from the npm `pdfjs-dist` build. Apache-2.0
+licensed; full text in `vendor/pdfjs-LICENSE.txt`. Used only when a library
+item is a .pdf: pages are rendered client-side to canvas and fed through the
+same texture pipeline as comic pages. https://github.com/mozilla/pdf.js
+
 ## cloudflared (optional, launcher only)
 
 `launch-quest.bat` may download the official Cloudflare `cloudflared` binary

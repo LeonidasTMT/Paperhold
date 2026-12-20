@@ -13,6 +13,9 @@ const LEAF_GAP = 0.00035; // z-offset per leaf so the stacks never z-fight
 const ARCH = 0.012; // convex-outward bow of soft paper, bound at the spine
 const EDGE_DROP = 0.004; // fore-edge hangs slightly over the stack
 const TURN_SECONDS = 0.5;
+const FLUTTER_SECONDS = 0.09; // one leaf of a seek-bar flutter
+const SEEK_W = 0.3; // meters — bar width under the open book
+const SEEK_H = 0.016;
 const MAX_TILT = 0.45; // max opening angle (radians)
 
 function pageGeometry(side) {
@@ -144,6 +147,7 @@ export class MangaBook {
     this._buildShell();
     this._buildLeaves();
     this._preload(0);
+    this._buildSeekbar();
   }
 
   // ---------- construction ----------
@@ -378,6 +382,128 @@ export class MangaBook {
     this._auto = { mode: "sweep", t: 0, dir: -1 };
   }
 
+  // ---------- seek bar ----------
+  // A thin strip under the open book: track + knob + "page / total". Faint
+  // until a ray lands on it, so it never competes with the art; dragging it
+  // scrubs the knob, releasing runs seekToPage with the SAME leaf-sweep pose
+  // code a button turn uses (single sweep for ±1 leaf, a short rapid flutter
+  // chain for bigger jumps so the book visibly flips to the page).
+
+  _buildSeekbar() {
+    this._seekCanvas = document.createElement("canvas");
+    this._seekCanvas.width = 1024;
+    this._seekCanvas.height = 64;
+    this._seekTex = new THREE.CanvasTexture(this._seekCanvas);
+    this._seekTex.colorSpace = THREE.SRGBColorSpace;
+    this.seekBar = new THREE.Mesh(
+      new THREE.PlaneGeometry(SEEK_W, SEEK_H),
+      new THREE.MeshBasicMaterial({
+        map: this._seekTex,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      }),
+    );
+    this.seekBar.name = "seek-bar";
+    this.seekBar.position.set(0, -PAGE_H / 2 - COVER_MARGIN - 0.026, 0.014);
+    this.seekBar.rotation.x = -0.42; // face tilts up toward the reader
+    this._seekHover = false;
+    this._seekLive = null; // knob fraction while the bar is being dragged
+    this.group.add(this.seekBar);
+    this._drawSeekbar();
+  }
+
+  /** Current spread's page number (1-based) or 0 on the cover. */
+  _seekPage() {
+    const right = this.currentRightPage;
+    if (right === 0) return 0;
+    const content = right - 1;
+    if (content >= this.pageCount) return this.pageCount + 1; // back cover
+    return content + 1;
+  }
+
+  _drawSeekbar() {
+    if (!this._seekCanvas) return;
+    const c = this._seekCanvas;
+    const ctx = c.getContext("2d");
+    const W = c.width;
+    const H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const page = this._seekPage();
+    const f =
+      this._seekLive != null
+        ? this._seekLive
+        : page === 0
+          ? 0
+          : page > this.pageCount
+            ? 1
+            : page / this.pageCount;
+    const pad = 10;
+    const trackY = H * 0.42;
+    const trackH = H * 0.3;
+    // track
+    ctx.fillStyle = "rgba(255,255,255,0.16)";
+    ctx.beginPath();
+    ctx.roundRect(pad, trackY, W - pad * 2, trackH, trackH / 2);
+    ctx.fill();
+    // progress fill
+    const fw = Math.max(trackH, (W - pad * 2) * f);
+    ctx.fillStyle = "rgba(74,158,214,0.85)";
+    ctx.beginPath();
+    ctx.roundRect(pad, trackY, fw, trackH, trackH / 2);
+    ctx.fill();
+    // knob
+    const kx = pad + (W - pad * 2) * f;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(kx, trackY + trackH / 2, H * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+    // page counter, centered over the track with a dark halo for legibility
+    const label =
+      page === 0 ? "cover" : page > this.pageCount ? "back cover" : `${page} / ${this.pageCount}`;
+    ctx.font = "600 26px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = "rgba(10,10,14,0.85)";
+    ctx.strokeText(label, W / 2, H * 0.5);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, W / 2, H * 0.5);
+    this._seekTex.needsUpdate = true;
+  }
+
+  setSeekHover(on) {
+    this._seekHover = on;
+    if (this.seekBar) this.seekBar.material.opacity = on ? 1 : 0.55;
+  }
+
+  /** Knob follows the dragging ray without committing a page yet. */
+  setSeekFractionLive(f) {
+    this._seekLive = THREE.MathUtils.clamp(f, 0, 1);
+    this._drawSeekbar();
+  }
+
+  clearSeekLive() {
+    this._seekLive = null;
+    this._drawSeekbar();
+  }
+
+  /** Jump to a 1-based page number with the book's own turn animation. */
+  seekToPage(pageNum) {
+    const target = THREE.MathUtils.clamp(Math.ceil(pageNum / 2), 0, this.leaves.length);
+    const delta = target - this.leafIndex;
+    if (delta === 0 || this._scrub) return;
+    if (Math.abs(delta) === 1) {
+      if (delta > 0) this.next();
+      else this.prev();
+      return;
+    }
+    const dir = Math.sign(delta);
+    const steps = Math.min(6, Math.abs(delta));
+    if (!this.beginScrub(dir > 0 ? 0 : 1)) return;
+    this._auto = { mode: "flutter", t: 0, dir, steps, done: 0, target };
+  }
+
   // ---------- manual page hold (trigger grab) ----------
 
   /** Resting stack depth of leaf i on one given side of the spine. */
@@ -477,6 +603,7 @@ export class MangaBook {
     this._bend(s.pivot, 0);
     this._updateBlocks();
     this._applyTilt();
+    this._drawSeekbar();
     this.onChange?.(this.currentRightPage);
   }
 
@@ -504,15 +631,44 @@ export class MangaBook {
         // constant rate instead of skipping frames to the end
         a.t = Math.min(1, a.t + dt / a.dur);
         p = a.p0 + (a.target - a.p0) * a.t;
+      } else if (a.mode === "flutter") {
+        // seek-bar jump: one leaf per short sweep, chained until the visible
+        // flutter runs out, then the stacks snap the remaining distance
+        a.t += dt / FLUTTER_SECONDS;
+        const e = a.t < 0.5 ? 2 * a.t * a.t : 1 - Math.pow(-2 * a.t + 2, 2) / 2; // easeInOutQuad
+        p = a.dir > 0 ? e : 1 - e;
       } else {
         a.t = Math.min(1, a.t + dt / TURN_SECONDS);
         const e = a.t < 0.5 ? 2 * a.t * a.t : 1 - Math.pow(-2 * a.t + 2, 2) / 2; // easeInOutQuad
         p = a.dir > 0 ? e : 1 - e;
       }
+      p = THREE.MathUtils.clamp(p, 0, 1);
       this.setScrub(p);
       if (a.t >= 1) {
         this._auto = null;
         this.endScrub(p, true);
+        if (a.mode === "flutter") {
+          a.done++;
+          if (a.done >= a.steps) {
+            // remaining distance: snap the stacks under the flutter and
+            // preload the target so the settle lands on real pages
+            this.leafIndex = a.target;
+            this._preload(2 * this.leafIndex);
+            this._updateBlocks();
+            this._applyTilt();
+            this._drawSeekbar();
+            this.onChange?.(this.currentRightPage);
+          } else if (this.beginScrub(a.dir > 0 ? 0 : 1)) {
+            this._auto = {
+              mode: "flutter",
+              t: 0,
+              dir: a.dir,
+              steps: a.steps,
+              done: a.done,
+              target: a.target,
+            };
+          }
+        }
       }
       return;
     }

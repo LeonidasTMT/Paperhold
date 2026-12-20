@@ -80,7 +80,7 @@ No QR handy? Type the printed
 ## Suggested manga folder structure
 
 The folder scanner walks your library recursively; any layout of `.cbz` /
-`.zip` archives and loose-image folders works. A tidy convention:
+`.zip` archives, loose-image folders and `.pdf` files works. A tidy convention:
 
 ```
 Manga/
@@ -104,6 +104,9 @@ Manga/
 - Everything else stays flat: each `.cbz`/`.zip` = one entry presented as
   a single "Full" chapter, and a folder holding images directly = one
   entry. Mixed folders (some markers, some not) never collapse.
+- `.pdf` files are one entry each, read as the same physical book: pages
+  rasterize in the headset through the vendored pdf.js (no server-side
+  conversion), so novels, artbooks and anthologies fit right in.
 - Subfolders otherwise act as shelf groups: one card per folder (with a
   work count), trigger descends into it; loose root files sit beside the
   folder cards. The landing page shows the same arrangement.
@@ -126,6 +129,7 @@ Quest controllers, either hand:
 | Grip + stick ↑/↓ | resize the book |
 | Grip + stick ←/→ | open angle ∠ |
 | A / B | next / prev page |
+| Point + trigger at the seek bar | the thin bar under the open book shows page / total; drag the knob and release to flip to that page (±1 page uses the normal turn, longer jumps flutter the leaves like a hand-flick) |
 
 ## Public demo
 

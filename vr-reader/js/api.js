@@ -8,6 +8,7 @@ export class SuwayomiClient {
     this.username = username;
     this.password = password;
     this._pageCache = new Map(); // "manga/chapter/page" -> blob URL
+    this._pdfCache = new Map(); // mangaId -> Promise<ArrayBuffer> (raw PDF)
   }
 
   get _authHeader() {
@@ -44,12 +45,32 @@ export class SuwayomiClient {
       }
     }`;
     try {
-      const data = await this.graphql(mk("id title author folder"), { first: limit });
+      // `kind` marks local-mode extras (series/pdf); real Suwayomi schemas
+      // reject unknown fields, so the fallback drops them
+      const data = await this.graphql(mk("id title author folder kind"), { first: limit });
       return data.mangas.nodes;
     } catch {
       const data = await this.graphql(mk("id title author"), { first: limit });
       return data.mangas.nodes;
     }
+  }
+
+  /** Raw PDF bytes for a pdf-kind manga (fetched with auth + session
+   *  headers, which pdf.js's own fetcher cannot attach). Cached per manga. */
+  pdfData(mangaId) {
+    if (!this._pdfCache.has(mangaId)) {
+      this._pdfCache.set(
+        mangaId,
+        fetch(`${this.base}/api/manga/${mangaId}/file`, {
+          headers: { ...this._authHeader, ...this._sessionHeaders },
+        })
+          .then((r) => {
+            if (!r.ok) throw new Error(`pdf ${mangaId}: HTTP ${r.status}`);
+            return r.arrayBuffer();
+          }),
+      );
+    }
+    return this._pdfCache.get(mangaId);
   }
 
   /** Chapters of a manga, in source order. */

@@ -1,9 +1,11 @@
-// Local-folder API: serves a directory of CBZ/ZIP/image-folders as a manga
-// library through the same API shape the app already speaks
+// Local-folder API: serves a directory of CBZ/ZIP/image-folders/PDFs as a
+// manga library through the same API shape the app already speaks
 // (GraphQL for metadata, REST for pages), with zero dependencies.
 //
 // A .cbz/.zip file = one manga (one chapter = the whole book).
 // A folder containing loose images = one manga.
+// A .pdf file = one manga; the CLIENT rasterizes pages via vendored pdf.js
+// (the server only exposes the raw file + a best-effort page count).
 // Other files (mp4 etc.) are ignored.
 
 import { readFile, readdir, stat } from "node:fs/promises";
@@ -15,6 +17,21 @@ const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".a
 const CH_RE = /(?:\b(?:chapter|chap|ch|episode|ep)\b|[#№])\s*[-_. ]?(\d{1,4}(?:\.\d+)?)/i;
 
 const ARCHIVE_EXT = new Set([".cbz", ".zip"]);
+const PDF_EXT = new Set([".pdf"]);
+
+/** Best-effort page count from the raw PDF bytes: prefers the /Pages tree
+ *  /Count, falls back to counting /Type /Page objects. Compressed object
+ *  streams can defeat both — the client re-reads the true count through
+ *  pdf.js when a PDF book is opened, so this only feeds cosmetic labels. */
+function countPdfPages(buf) {
+  const s = buf.toString("latin1");
+  const cm = s.match(/\/Type\s*\/Pages[\s\S]{0,300}?\/Count\s+(\d+)/);
+  if (cm) return Number(cm[1]);
+  let n = 0;
+  const re = /\/Type\s*\/Page[^s]/g;
+  while (re.exec(s)) n++;
+  return n;
+}
 const PAGE_CACHE_MAX = 400; // decompressed pages kept in memory
 
 // ---------- minimal ZIP reader (CBZ is a ZIP) ----------
@@ -123,6 +140,20 @@ export async function scanLibrary(root) {
           } catch (err) {
             console.warn(`skipping ${name}: ${err.message}`);
           }
+        } else if (PDF_EXT.has(ext)) {
+          try {
+            const buf = await readFile(full);
+            items.push({
+              id: id++,
+              title: name.replace(/\.pdf$/i, ""),
+              kind: "pdf",
+              path: full,
+              folder: relFolder(root, full),
+              pageCount: countPdfPages(buf),
+            });
+          } catch (err) {
+            console.warn(`skipping ${name}: ${err.message}`);
+          }
         }
       }
     }
@@ -205,6 +236,7 @@ export function getPage(item, pageIndex) {
   const hit = cacheGet(key);
   if (hit) return { buf: hit, type: mimeFor(item, pageIndex) };
   let buf;
+  if (item.kind === "pdf") return null; // client rasterizes via pdf.js
   if (item.kind === "archive") {
     const entry = item.pages[pageIndex];
     if (!entry) return null;
@@ -287,7 +319,13 @@ export function makeLocalApiHandler(library) {
             json(res, {
               data: {
                 mangas: {
-                  nodes: library.map((m) => ({ id: m.id, title: m.title, folder: m.folder, inLibrary: true })),
+                  nodes: library.map((m) => ({
+                    id: m.id,
+                    title: m.title,
+                    folder: m.folder,
+                    kind: m.kind,
+                    inLibrary: true,
+                  })),
                 },
               },
             });
@@ -295,7 +333,12 @@ export function makeLocalApiHandler(library) {
             const id = Number(JSON.parse(body).variables?.id || 0);
             const m = library.find((x) => x.id === id);
             if (!m) return json(res, { data: { manga: null } });
-            const pageCount = m.kind === "archive" ? m.pages.length : (m.images?.length ?? 0);
+            const pageCount =
+              m.kind === "archive"
+                ? m.pages.length
+                : m.kind === "pdf"
+                  ? (m.pageCount || 1)
+                  : (m.images?.length ?? 0);
             const nodes =
               m.kind === "series"
                 ? m.chapters.map((c, i) => ({
@@ -335,7 +378,26 @@ export function makeLocalApiHandler(library) {
       return true;
     }
 
-    // cover thumbnail = first page
+    // raw PDF file: the client hands the bytes to pdf.js (session key rides
+    // the X-Session-Key header like every other /api route)
+    const fileReq = p.match(/^\/api\/manga\/(\d+)\/file$/);
+    if (fileReq) {
+      const item = library.find((x) => x.id === Number(fileReq[1]));
+      if (!item || item.kind !== "pdf") {
+        res.writeHead(404);
+        return res.end();
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/pdf",
+        "Cache-Control": "max-age=86400",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(readFileSync(item.path));
+      return true;
+    }
+
+    // cover thumbnail = first page (PDFs have no server-side raster: the
+    // client renders their covers through pdf.js instead)
     const thumb = p.match(/^\/api\/manga\/(\d+)\/thumbnail/);
     if (thumb) {
       const item = library.find((x) => x.id === Number(thumb[1]));
