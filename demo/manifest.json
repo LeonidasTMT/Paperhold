@@ -1,0 +1,54 @@
+{
+  "name": "Paperhold public demo",
+  "license": "CC Public Domain Mark (archive.org scans); US public domain - published before 1931",
+  "library": [
+    {
+      "id": "mickey-1930",
+      "title": "Mickey Mouse - 1930 Book (Steamboat Willie era)",
+      "author": "Public-domain scan: archive.org mickey-mousenineteenthirtybook (CC PDM)",
+      "cover": "pages/mickey-1930-01.jpg",
+      "chapters": [
+        {
+          "name": "The whole book",
+          "pages": [
+            "pages/mickey-1930-01.jpg",
+            "pages/mickey-1930-02.jpg",
+            "pages/mickey-1930-03.jpg",
+            "pages/mickey-1930-04.jpg",
+            "pages/mickey-1930-05.jpg",
+            "pages/mickey-1930-06.jpg",
+            "pages/mickey-1930-07.jpg",
+            "pages/mickey-1930-08.jpg",
+            "pages/mickey-1930-09.jpg",
+            "pages/mickey-1930-10.jpg",
+            "pages/mickey-1930-11.jpg"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "felix-1919",
+      "title": "Felix the Cat - 1919 (Pat Sullivan, Gunston Classics)",
+      "author": "Public-domain scan: archive.org felix-the-cat-pat-sullivan-gunston-classics (CC PDM)",
+      "cover": "pages/felix-1919-01.jpg",
+      "chapters": [
+        {
+          "name": "The whole book",
+          "pages": [
+            "pages/felix-1919-01.jpg",
+            "pages/felix-1919-02.jpg",
+            "pages/felix-1919-03.jpg",
+            "pages/felix-1919-04.jpg",
+            "pages/felix-1919-05.jpg",
+            "pages/felix-1919-06.jpg",
+            "pages/felix-1919-07.jpg",
+            "pages/felix-1919-08.jpg",
+            "pages/felix-1919-09.jpg",
+            "pages/felix-1919-10.jpg",
+            "pages/felix-1919-11.jpg"
+          ]
+        }
+      ]
+    }
+  ]
+}
