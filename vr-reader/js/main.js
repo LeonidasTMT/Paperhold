@@ -185,15 +185,25 @@ for (let i = 0; i < 2; i++) {
       hoveredCover?.userData.item?.activate?.();
       return;
     }
-    if (book && book.group.visible && bookSeekHover) seekDrag = { c, frac: bookSeekFrac };
+    if (book && book.group.visible && bookSeekHover) {
+      const pc = book.pageCount;
+      seekDrag = {
+        c,
+        frac: bookSeekFrac,
+        page: Math.max(1, Math.min(pc, Math.round(bookSeekFrac * pc))),
+        fine: false,
+        ax: 0,
+        ap: 0,
+      };
+    }
   });
   c.addEventListener("selectend", () => {
     if (!seekDrag || seekDrag.c !== c) return;
-    const f = seekDrag.frac;
+    const page = seekDrag.page;
     seekDrag = null;
     if (book) {
       book.clearSeekLive();
-      book.seekToPage(Math.max(1, Math.min(book.pageCount, Math.round(f * book.pageCount))));
+      book.seekToPage(Math.max(1, Math.min(book.pageCount, page)));
     }
   });
   c.addEventListener("squeezestart", () => {
@@ -1068,16 +1078,37 @@ function updateSeekHover() {
     const hits = raycaster.intersectObject(book.seekBar, false);
     if (hits.length) {
       bookSeekHover = true;
-      if (hits[0].uv) bookSeekFrac = THREE.MathUtils.clamp(hits[0].uv.x, 0, 1);
+      const uv = hits[0].uv;
+      if (uv) {
+        bookSeekFrac = THREE.MathUtils.clamp(uv.x, 0, 1);
+        if (seekDrag) {
+          const pc = book.pageCount;
+          // lower half = absolute position; upper half = delta scrubbing
+          // anchored at the point where the ray entered the fine zone
+          if (uv.y >= 0.5) {
+            if (!seekDrag.fine) {
+              seekDrag.fine = true;
+              seekDrag.ax = uv.x;
+              seekDrag.ap = seekDrag.page;
+            }
+            // a full-width sweep in fine mode moves ~7% of the book: page-
+            // level scrubbing instead of whole-shelf jumps
+            seekDrag.page = Math.max(
+              1,
+              Math.min(pc, Math.round(seekDrag.ap + (uv.x - seekDrag.ax) * pc * 0.07)),
+            );
+          } else {
+            seekDrag.fine = false;
+            seekDrag.page = Math.max(1, Math.min(pc, Math.round(uv.x * pc)));
+          }
+          book.setSeekFractionLive(seekDrag.page / pc, seekDrag.page);
+        }
+      }
       if (c.userData.ray) c.userData.ray.scale.z = Math.min(hits[0].distance, 4);
       break;
     }
   }
   book.setSeekHover(bookSeekHover || Boolean(seekDrag));
-  if (seekDrag) {
-    seekDrag.frac = bookSeekFrac;
-    book.setSeekFractionLive(seekDrag.frac);
-  }
 }
 
 function updateShelfHoverInner() {

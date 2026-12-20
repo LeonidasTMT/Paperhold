@@ -15,7 +15,7 @@ const EDGE_DROP = 0.004; // fore-edge hangs slightly over the stack
 const TURN_SECONDS = 0.5;
 const FLUTTER_SECONDS = 0.09; // one leaf of a seek-bar flutter
 const SEEK_W = 0.3; // meters — bar width under the open book
-const SEEK_H = 0.016;
+const SEEK_H = 0.022;
 const MAX_TILT = 0.45; // max opening angle (radians)
 
 function pageGeometry(side) {
@@ -405,12 +405,39 @@ export class MangaBook {
       }),
     );
     this.seekBar.name = "seek-bar";
+    this.seekBar.scale.y = 0.55; // idle: minimal strip until a ray lands on it
     this.seekBar.position.set(0, -PAGE_H / 2 - COVER_MARGIN - 0.026, 0.014);
     this.seekBar.rotation.x = -0.42; // face tilts up toward the reader
     this._seekHover = false;
     this._seekLive = null; // knob fraction while the bar is being dragged
+    this._seekLivePage = null; // page number under the knob while dragging
+    this._seekShowPage = null; // plate text while hover/drag/just-committed
+    this._seekPlateUntil = 0;
+
+    // Floating page plate above the bar: the bar itself is too thin to read
+    // a counter at arm's length, so the number gets its own big billboard
+    // while hovering, dragging, or shortly after a jump commits.
+    this._plateCanvas = document.createElement("canvas");
+    this._plateCanvas.width = 512;
+    this._plateCanvas.height = 200;
+    this._plateTex = new THREE.CanvasTexture(this._plateCanvas);
+    this._plateTex.colorSpace = THREE.SRGBColorSpace;
+    this.seekPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.11, 0.043),
+      new THREE.MeshBasicMaterial({
+        map: this._plateTex,
+        transparent: true,
+        depthWrite: false,
+      }),
+    );
+    this.seekPlate.position.set(0, this.seekBar.position.y + 0.052, 0.016);
+    this.seekPlate.rotation.x = -0.42;
+    this.seekPlate.visible = false;
+    this.group.add(this.seekPlate);
+
     this.group.add(this.seekBar);
     this._drawSeekbar();
+    this._drawPlate();
   }
 
   /** Current spread's page number (1-based) or 0 on the cover. */
@@ -429,6 +456,10 @@ export class MangaBook {
     const W = c.width;
     const H = c.height;
     ctx.clearRect(0, 0, W, H);
+    // idle state stays minimal: a thin line with the progress tint, no knob
+    // and no counter; the knob/counter/plate only exist while hovered or
+    // dragged so the bar never competes with the art
+    const hot = this._seekHover || this._seekLive != null;
     const page = this._seekPage();
     const f =
       this._seekLive != null
@@ -439,57 +470,121 @@ export class MangaBook {
             ? 1
             : page / this.pageCount;
     const pad = 10;
-    const trackY = H * 0.42;
-    const trackH = H * 0.3;
+    const trackH = hot ? H * 0.3 : H * 0.14;
+    const trackY = (H - trackH) / 2;
     // track
     ctx.fillStyle = "rgba(255,255,255,0.16)";
     ctx.beginPath();
     ctx.roundRect(pad, trackY, W - pad * 2, trackH, trackH / 2);
     ctx.fill();
+    // fine-scrub zone tint: the top half of the bar (uv.y >= 0.5, i.e. the
+    // canvas top rows) switches from absolute dragging to delta scrubbing
+    if (hot) {
+      ctx.fillStyle = "rgba(255,255,255,0.10)";
+      ctx.fillRect(pad, 0, W - pad * 2, trackY);
+    }
     // progress fill
     const fw = Math.max(trackH, (W - pad * 2) * f);
     ctx.fillStyle = "rgba(74,158,214,0.85)";
     ctx.beginPath();
     ctx.roundRect(pad, trackY, fw, trackH, trackH / 2);
     ctx.fill();
-    // knob
-    const kx = pad + (W - pad * 2) * f;
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(kx, trackY + trackH / 2, H * 0.4, 0, Math.PI * 2);
-    ctx.fill();
-    // page counter, centered over the track with a dark halo for legibility
+    if (hot) {
+      // knob
+      const kx = pad + (W - pad * 2) * f;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(kx, trackY + trackH / 2, H * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+      // page counter, centered over the track with a dark halo for legibility
+      const label =
+        page === 0 ? "cover" : page > this.pageCount ? "back cover" : `${page} / ${this.pageCount}`;
+      ctx.font = "600 26px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = "rgba(10,10,14,0.85)";
+      ctx.strokeText(label, W / 2, H * 0.5);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, W / 2, H * 0.5);
+    }
+    this._seekTex.needsUpdate = true;
+  }
+
+  _drawPlate() {
+    if (!this._plateCanvas) return;
+    const c = this._plateCanvas;
+    const ctx = c.getContext("2d");
+    const W = c.width;
+    const H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const page = this._seekShowPage;
     const label =
-      page === 0 ? "cover" : page > this.pageCount ? "back cover" : `${page} / ${this.pageCount}`;
-    ctx.font = "600 26px sans-serif";
+      page == null
+        ? "–"
+        : page === 0
+          ? "cover"
+          : page > this.pageCount
+            ? "back cover"
+            : `${page} / ${this.pageCount}`;
+    ctx.font = "700 92px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = "rgba(10,10,14,0.85)";
-    ctx.strokeText(label, W / 2, H * 0.5);
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = "rgba(10,10,14,0.9)";
+    ctx.strokeText(label, W / 2, H / 2);
     ctx.fillStyle = "#ffffff";
-    ctx.fillText(label, W / 2, H * 0.5);
-    this._seekTex.needsUpdate = true;
+    ctx.fillText(label, W / 2, H / 2);
+    this._plateTex.needsUpdate = true;
   }
 
   setSeekHover(on) {
     this._seekHover = on;
-    if (this.seekBar) this.seekBar.material.opacity = on ? 1 : 0.55;
+    if (this.seekBar) {
+      this.seekBar.material.opacity = on ? 1 : 0.4;
+      // idle: half-height strip; hovered: full strip with knob + counter
+      this.seekBar.scale.y = on ? 1 : 0.55;
+    }
+    // hovering shows the plate with the CURRENT page so pointing at the bar
+    // answers "where am I?" before any drag starts
+    if (on && this._seekShowPage == null) {
+      this._seekShowPage = this._seekPage() || 1;
+      this._drawPlate();
+    }
+    this._drawSeekbar();
+    this._syncPlate();
   }
 
   /** Knob follows the dragging ray without committing a page yet. */
-  setSeekFractionLive(f) {
+  setSeekFractionLive(f, page = null) {
     this._seekLive = THREE.MathUtils.clamp(f, 0, 1);
+    this._seekLivePage = page;
+    this._seekShowPage = page;
+    this._seekPlateUntil = Date.now() + 1600; // plate lives while dragging
     this._drawSeekbar();
+    this._drawPlate();
+    this._syncPlate();
   }
 
   clearSeekLive() {
     this._seekLive = null;
+    this._seekLivePage = null;
     this._drawSeekbar();
+  }
+
+  _syncPlate() {
+    const show = this._seekHover || this._seekShowPage != null;
+    if (this.seekPlate) this.seekPlate.visible = show;
   }
 
   /** Jump to a 1-based page number with the book's own turn animation. */
   seekToPage(pageNum) {
+    // keep the plate on screen a moment after committing so the reader sees
+    // where the book landed instead of guessing
+    this._seekShowPage = pageNum;
+    this._seekPlateUntil = Date.now() + 1600;
+    this._drawPlate();
+    this._syncPlate();
     const target = THREE.MathUtils.clamp(Math.ceil(pageNum / 2), 0, this.leaves.length);
     const delta = target - this.leafIndex;
     if (delta === 0 || this._scrub) return;
@@ -621,6 +716,19 @@ export class MangaBook {
   }
 
   update(dt) {
+    // page plate: visible while hovering/dragging, and for a beat after a
+    // commit so "where did I land?" never becomes a guessing game
+    if (
+      this._seekShowPage != null &&
+      this._seekLive == null &&
+      !this._seekHover &&
+      Date.now() > this._seekPlateUntil
+    ) {
+      this._seekShowPage = null;
+      this._drawPlate();
+    }
+    this._syncPlate();
+
     // scripted button turn: advance the sweep progress, pose via setScrub,
     // land instantly like a hand release
     if (this._scrub && this._auto) {
