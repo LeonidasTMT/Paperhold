@@ -570,20 +570,39 @@ async function getPdfDoc(mangaId) {
   return pdfDocs.get(mangaId);
 }
 
+const pdfPageCanvases = new Map(); // "mangaId/page" -> rendered canvas
+
+/** Render one PDF page to a canvas (cached). The book's loadPage consumes
+ *  these directly as CanvasTextures; covers/hover thumbs still need URLs. */
+async function pdfPageCanvas(mangaId, page) {
+  const key = `${mangaId}/${page}`;
+  if (!pdfPageCanvases.has(key)) {
+    pdfPageCanvases.set(
+      key,
+      (async () => {
+        const doc = await getPdfDoc(mangaId);
+        const p = await doc.getPage(page + 1);
+        const base = p.getViewport({ scale: 1 });
+        // ~1280px wide is plenty for a held book page; cap the scale so huge
+        // scan pages don't explode memory
+        const scale = Math.min(3, Math.max(1, 1280 / base.width));
+        const viewport = p.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        await p.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+        return canvas;
+      })(),
+    );
+    pdfPageCanvases.get(key).catch(() => pdfPageCanvases.delete(key));
+  }
+  return pdfPageCanvases.get(key);
+}
+
 async function pdfPageUrl(mangaId, page) {
   const key = `${mangaId}/${page}`;
   if (pdfPageUrls.has(key)) return pdfPageUrls.get(key);
-  const doc = await getPdfDoc(mangaId);
-  const p = await doc.getPage(page + 1);
-  const base = p.getViewport({ scale: 1 });
-  // ~1280px wide is plenty for a held book page; cap the scale so huge
-  // scan pages don't explode memory
-  const scale = Math.min(3, Math.max(1, 1280 / base.width));
-  const viewport = p.getViewport({ scale });
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.ceil(viewport.width);
-  canvas.height = Math.ceil(viewport.height);
-  await p.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+  const canvas = await pdfPageCanvas(mangaId, page);
   const url = URL.createObjectURL(await new Promise((r) => canvas.toBlob(r, "image/png")));
   pdfPageUrls.set(key, url);
   return url;
@@ -1350,6 +1369,11 @@ function renderLibrary(manga) {
   libraryManga = manga;
   landingFolder = null;
   renderLanding();
+  // prefetch PDF bytes in the background: opening a book then only pays the
+  // render cost, not the transfer, and repeat opens hit the memory cache
+  for (const m of manga) {
+    if (m.kind === "pdf") client.pdfData(m.id).catch(() => {});
+  }
 }
 
 // Landing grid = the VR shelf's items with covers, same factory, same order:
@@ -1453,7 +1477,7 @@ async function openChapter(manga, chapter) {
     // the true page count comes from pdf.js, not the server's byte scan
     const doc = await getPdfDoc(manga.id);
     ch = { ...chapter, pageCount: doc.numPages };
-    loadPage = (i) => pdfPageUrl(manga.id, i);
+    loadPage = (i) => pdfPageCanvas(manga.id, i);
   } else {
     loadPage = (i) => client.pageUrl(manga.id, ch.sourceOrder, i, { updateProgress: false });
   }

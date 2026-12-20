@@ -330,10 +330,18 @@ export class MangaBook {
       return;
     }
     try {
-      const url = await this.loadPage(content);
-      const tex = await new Promise((resolve, reject) =>
-        new THREE.TextureLoader().load(url, resolve, undefined, reject),
-      );
+      const src = await this.loadPage(content);
+      // loadPage may hand back a ready canvas (PDF pages rendered by pdf.js):
+      // wrapping it as a CanvasTexture skips the PNG-encode → decode round
+      // trip, which on a Quest CPU cost more than the render itself
+      const isCanvas =
+        src instanceof HTMLCanvasElement ||
+        (typeof OffscreenCanvas !== "undefined" && src instanceof OffscreenCanvas);
+      const tex = isCanvas
+        ? new THREE.CanvasTexture(src)
+        : await new Promise((resolve, reject) =>
+            new THREE.TextureLoader().load(src, resolve, undefined, reject),
+          );
       tex.colorSpace = THREE.SRGBColorSpace;
       // Mipmaps ON (no-mipmap sampling caused horrible scanline aliasing)
       // plus max anisotropy for angled views. Distance sharpness is instead
